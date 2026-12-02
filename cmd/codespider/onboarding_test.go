@@ -1,0 +1,69 @@
+package main
+
+import (
+	"bytes"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+func TestDoctorChecksEndpointsWithoutPosting(t *testing.T) {
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /api/v1/repos/team/invoices", func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "token fixture-forge" {
+			t.Error("missing forge authorization")
+		}
+		fmt.Fprint(w, `{"full_name":"team/invoices","permissions":{"push":false}}`)
+	})
+	mux.HandleFunc("GET /v1/models", func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer fixture-model" {
+			t.Error("missing model authorization")
+		}
+		fmt.Fprint(w, `{"data":[{"id":"invoice-review"}]}`)
+	})
+	mux.HandleFunc("GET /redirect/models", func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, "/v1/models", http.StatusFound)
+	})
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+	for _, tc := range []struct {
+		path  string
+		model string
+		code  int
+		want  string
+	}{
+		{"v1", "invoice-review", 0, "OK model:"},
+		{"v1", "absent", 1, "configured model not listed"},
+		{"redirect", "invoice-review", 1, "HTTP 302"},
+	} {
+		t.Run(tc.path+"/"+tc.model, func(t *testing.T) {
+			cfg := filepath.Join(t.TempDir(), "codespider.yaml")
+			data := fmt.Sprintf("gitea:\n  base_url: %s\n  token: fixture-forge\n  repos: [team/invoices]\nllm:\n  base_url: %s/%s\n  api_key: fixture-model\n  model: %s\n", srv.URL, srv.URL, tc.path, tc.model)
+			if err := os.WriteFile(cfg, []byte(data), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			var out bytes.Buffer
+			code := runDoctorCLI([]string{"-f", cfg}, &out, &out)
+			text := out.String()
+			if code != tc.code || !strings.Contains(text, tc.want) || !strings.Contains(text, "push permission reported as false") || strings.Contains(text, "fixture-") {
+				t.Fatalf("exit=%d output=%s", code, text)
+			}
+		})
+	}
+}
+
+func TestExampleReportsActualGoContractFinding(t *testing.T) {
+	var out bytes.Buffer
+	if code := runExampleCLI(nil, &out, &out); code != 0 {
+		t.Fatalf("exit=%d output=%s", code, out.String())
+	}
+	for _, want := range []string{"+func Total(cents int, quantity int)", "invoice.go:4 [CS-API-002", "statically_supported"} {
+		if !strings.Contains(out.String(), want) {
+			t.Fatalf("missing %q in %s", want, out.String())
+		}
+	}
+}

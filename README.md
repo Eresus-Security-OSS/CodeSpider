@@ -128,6 +128,26 @@ Use a hosted provider or deploy a model on your own infrastructure.
 
 ## Quick Start
 
+### Try a pull request offline
+
+```bash
+go run ./cmd/codespider example
+```
+
+The example prints a Go API change and the finding from CodeSpider's contract
+analyzer. No forge account, model, daemon configuration, or network is needed.
+
+### Check your configuration
+
+```bash
+go run ./cmd/codespider doctor -f codespider.yaml -repo owner/repo
+go run ./cmd/codespider doctor -f codespider.yaml -config-only
+```
+
+`doctor` checks configuration, repository metadata, and the configured model
+IDs via `GET /models`. It does not run inference or post reviews. Webhook
+delivery and review-write permissions are not verified.
+
 ### Docker Compose
 
 The recommended deployment method for production.

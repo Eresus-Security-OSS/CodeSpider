@@ -57,6 +57,10 @@ func main() {
 			os.Exit(runBenchCLI(os.Args[2:]))
 		case "healthcheck":
 			os.Exit(runHealthcheckCLI(os.Args[2:]))
+		case "doctor":
+			os.Exit(runDoctorCLI(os.Args[2:], os.Stdout, os.Stderr))
+		case "example":
+			os.Exit(runExampleCLI(os.Args[2:], os.Stdout, os.Stderr))
 		case "version", "--version", "-version":
 			os.Exit(runVersionCLI(os.Stdout))
 		case "update":

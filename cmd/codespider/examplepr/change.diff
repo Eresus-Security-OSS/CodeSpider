@@ -1,0 +1,12 @@
+diff --git a/invoice.go b/invoice.go
+--- a/invoice.go
++++ b/invoice.go
+@@ -1,6 +1,6 @@
+ package invoice
+ 
+ // Total returns the invoice amount in cents.
+-func Total(cents int) int {
+-	return cents
++func Total(cents int, quantity int) int {
++	return cents * quantity
+ }
