@@ -3,6 +3,7 @@ package worker
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -134,6 +135,17 @@ func TestWorkerHelpCommandAndReconcileOnce(t *testing.T) {
 	if tr.PRNumber != 10 || !strings.EqualFold(tr.HeadSHA, "deadbeef") {
 		t.Fatalf("unexpected reconciled trigger: %+v", tr)
 	}
+
+	var draftRun store.RunRecord
+	for _, run := range st.RecentRuns() {
+		if run.PRKey == store.PRKey("acme", "api", 11) {
+			draftRun = run
+			break
+		}
+	}
+	if draftRun.HeadSHA != "1234567" || draftRun.Status != reviewStatusSkipped || draftRun.Stage != reviewStageFilter || draftRun.Reason != reviewReasonDraft {
+		t.Fatalf("expected a commit-specific draft skip record, got %+v", draftRun)
+	}
 }
 
 func TestWorkerCollaboratorGateForFixAndExecuteSyncDryRun(t *testing.T) {
@@ -229,7 +241,7 @@ func TestWorkerCollaboratorGateForFixAndExecuteSyncDryRun(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ExecuteSync dry-run failed: %v", err)
 	}
-	if len(dryRes.SecretFindings) != 1 || dryRes.Verdict != "REQUEST_CHANGES" {
+	if len(dryRes.SecretFindings) != 1 || dryRes.Verdict != "COMMENT" {
 		t.Fatalf("unexpected dry-run result: %+v", dryRes)
 	}
 	if alertSent.Load() {
@@ -280,5 +292,160 @@ func TestReconcileOnceMarksForkPRs(t *testing.T) {
 	}
 	if t2.PRNumber != 11 || t2.IsFork {
 		t.Fatalf("expected PR #11 from same repo to have IsFork=false, got %+v", t2)
+	}
+}
+
+func TestAutomaticReviewLifecyclePersistsQueueAndWebhookOutcomes(t *testing.T) {
+	st, err := store.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	pool := NewPool(Config{QueueSize: 1, Store: st, Metrics: metrics.NewCollector()})
+	trigger := gitea.ReviewTrigger{
+		Kind:     "pr_review",
+		Owner:    "acme",
+		Repo:     "api",
+		PRNumber: 7,
+		HeadSHA:  "sha-queued",
+	}
+	if err := pool.Enqueue(trigger); err != nil {
+		t.Fatalf("enqueue failed: %v", err)
+	}
+	full := trigger
+	full.PRNumber = 8
+	full.HeadSHA = "sha-full"
+	if err := pool.Enqueue(full); err == nil {
+		t.Fatal("expected a full queue to reject the second trigger")
+	}
+	pool.RecordWebhookSkip("acme", "api", 9, "sha-draft", "draft")
+	pool.RecordWebhookSkip("acme", "api", 10, "sha-bot", "bot")
+	pool.RecordWebhookSkip("acme", "api", 12, "sha-invalid", "unsupported")
+	pool.RecordWebhookSkip("acme", "api", 0, "sha-invalid", "draft")
+	pilot := trigger
+	pilot.PRNumber = 11
+	pilot.HeadSHA = "sha-pilot"
+	pool.RecordReviewOutcome(pilot, reviewStatusSkipped, reviewStagePilot, ReviewReasonSilentPilot)
+	dryRun := trigger
+	dryRun.DryRun = true
+	pool.RecordReviewOutcome(dryRun, reviewStatusSkipped, reviewStagePilot, ReviewReasonSilentPilot)
+
+	runs := st.RecentRuns()
+	want := []struct {
+		status string
+		stage  string
+		reason string
+		sha    string
+	}{
+		{reviewStatusQueued, reviewStageEnqueue, reviewReasonQueued, "sha-queued"},
+		{reviewStatusFailed, reviewStageEnqueue, reviewReasonQueueFull, "sha-full"},
+		{reviewStatusSkipped, reviewStageWebhook, reviewReasonDraft, "sha-draft"},
+		{reviewStatusSkipped, reviewStageWebhook, reviewReasonBot, "sha-bot"},
+		{reviewStatusSkipped, reviewStagePilot, ReviewReasonSilentPilot, "sha-pilot"},
+	}
+	if len(runs) != len(want) {
+		t.Fatalf("expected %d durable lifecycle records, got %d: %+v", len(want), len(runs), runs)
+	}
+	for i, expected := range want {
+		if runs[i].Status != expected.status || runs[i].Stage != expected.stage || runs[i].Reason != expected.reason || runs[i].HeadSHA != expected.sha {
+			t.Fatalf("record %d = %+v, want status=%q stage=%q reason=%q sha=%q", i, runs[i], expected.status, expected.stage, expected.reason, expected.sha)
+		}
+	}
+}
+
+func TestPausedAutomaticReviewLifecycle(t *testing.T) {
+	st, err := store.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	trigger := gitea.ReviewTrigger{
+		Kind:     "pr_review",
+		Owner:    "acme",
+		Repo:     "api",
+		PRNumber: 15,
+		HeadSHA:  "sha-paused",
+	}
+	if _, err := st.SetPaused(store.PRKey(trigger.Owner, trigger.Repo, trigger.PRNumber), true); err != nil {
+		t.Fatal(err)
+	}
+	pool := NewPool(Config{QueueSize: 1, Store: st, Metrics: metrics.NewCollector()})
+	if err := pool.Enqueue(trigger); err != nil {
+		t.Fatal(err)
+	}
+	pool.handleTrigger(context.Background(), 1, <-pool.queue)
+
+	runs := st.RecentRuns()
+	if len(runs) != 3 {
+		t.Fatalf("expected queued, started, and paused records, got %+v", runs)
+	}
+	want := []struct {
+		status string
+		stage  string
+		reason string
+	}{
+		{reviewStatusQueued, reviewStageEnqueue, reviewReasonQueued},
+		{reviewStatusStarted, reviewStageReview, reviewReasonStarted},
+		{reviewStatusSkipped, reviewStageGate, reviewReasonPaused},
+	}
+	for i, expected := range want {
+		if runs[i].Status != expected.status || runs[i].Stage != expected.stage || runs[i].Reason != expected.reason || runs[i].HeadSHA != trigger.HeadSHA {
+			t.Fatalf("record %d = %+v, want status=%q stage=%q reason=%q and SHA %q", i, runs[i], expected.status, expected.stage, expected.reason, trigger.HeadSHA)
+		}
+	}
+}
+
+func TestReviewFailureHistoryUsesStableReasons(t *testing.T) {
+	st, err := store.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	pool := NewPool(Config{Store: st, Metrics: metrics.NewCollector()})
+
+	supersededCtx, cancelSuperseded := context.WithCancelCause(context.Background())
+	cancelSuperseded(errReviewSuperseded)
+	timeoutCtx, cancelTimeout := context.WithCancelCause(context.Background())
+	cancelTimeout(errReviewTimeout)
+	defer cancelSuperseded(context.Canceled)
+	defer cancelTimeout(context.Canceled)
+
+	tests := []struct {
+		name   string
+		ctx    context.Context
+		err    error
+		stage  string
+		reason string
+		status string
+	}{
+		{"stale", context.Background(), ErrStaleHeadSHA, reviewStageVerify, reviewReasonHeadChanged, reviewStatusStale},
+		{"superseded", supersededCtx, context.Canceled, reviewStageReview, reviewReasonSuperseded, reviewStatusSuperseded},
+		{"timeout", timeoutCtx, context.Canceled, reviewStageReview, reviewReasonTimeout, reviewStatusTimeout},
+		{"publication", context.Background(), errors.New("sensitive provider response"), reviewStagePublication, reviewReasonPublicationFailed, reviewStatusFailed},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			trigger := gitea.ReviewTrigger{
+				Kind:     "pr_review",
+				Owner:    "acme",
+				Repo:     "api",
+				PRNumber: 20,
+				HeadSHA:  "sha-" + test.name,
+			}
+			stage, reason := reviewStageAgent, reviewReasonReviewFailed
+			if test.name == "publication" {
+				stage, reason = reviewStagePublication, reviewReasonPublicationFailed
+			}
+			pool.finishReviewWithError(test.ctx, store.PRKey(trigger.Owner, trigger.Repo, trigger.PRNumber), trigger, time.Now(), 1, 2, 3, test.err, stage, reason)
+			runs := st.RecentRuns()
+			got := runs[len(runs)-1]
+			if got.Status != test.status || got.Stage != test.stage || got.Reason != test.reason || got.HeadSHA != trigger.HeadSHA {
+				t.Fatalf("got %+v, want status=%q stage=%q reason=%q sha=%q", got, test.status, test.stage, test.reason, trigger.HeadSHA)
+			}
+		})
+	}
+	raw, err := json.Marshal(st.RecentRuns())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(raw), "sensitive provider response") {
+		t.Fatal("durable run history must not include raw provider errors")
 	}
 }

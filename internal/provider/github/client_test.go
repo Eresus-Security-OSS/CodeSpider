@@ -124,7 +124,7 @@ func TestGitHubReviewThreadResolutionUsesGraphQL(t *testing.T) {
 			_, _ = w.Write([]byte(`{"data":{"resolveReviewThread":{"thread":{"id":"PRRT_thread","isResolved":true}}}}`))
 			return
 		}
-		_, _ = w.Write([]byte(`{"data":{"repository":{"pullRequest":{"reviewThreads":{"nodes":[{"id":"PRRT_thread","isResolved":false,"comments":{"nodes":[{"fullDatabaseId":"42","author":{"login":"codespider[bot]"},"pullRequestReview":{"fullDatabaseId":"7"}}]}}],"pageInfo":{"hasNextPage":false,"endCursor":null}}}}}}`))
+		_, _ = w.Write([]byte(`{"data":{"repository":{"pullRequest":{"reviewThreads":{"nodes":[{"id":"PRRT_thread","isResolved":false,"comments":{"nodes":[{"fullDatabaseId":"42","body":"Review evidence","author":{"login":"codespider[bot]"},"pullRequestReview":{"fullDatabaseId":"7"}}]}}],"pageInfo":{"hasNextPage":false,"endCursor":null}}}}}}`))
 	}))
 	defer server.Close()
 	client := NewClient(server.URL, "token")
@@ -132,7 +132,7 @@ func TestGitHubReviewThreadResolutionUsesGraphQL(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(comments) != 1 || comments[0].ID != 42 || comments[0].User.Login != "codespider[bot]" || comments[0].Resolved() {
+	if len(comments) != 1 || comments[0].ID != 42 || comments[0].Body != "Review evidence" || comments[0].User.Login != "codespider[bot]" || comments[0].Resolved() {
 		t.Fatalf("unexpected comments: %+v", comments)
 	}
 	if err := client.ResolveReviewComment(context.Background(), "acme", "api", 42); err != nil {

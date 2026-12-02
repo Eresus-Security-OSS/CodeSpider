@@ -280,9 +280,10 @@ func (c *Client) AddIssueReaction(ctx context.Context, owner, repo string, numbe
 // ListPullReviewComments returns comments for one review and caches their GraphQL
 // thread IDs so ResolveReviewComment can resolve the corresponding thread.
 func (c *Client) ListPullReviewComments(ctx context.Context, owner, repo string, number, reviewID int64) ([]gitea.PullReviewComment, error) {
-	const query = `query($owner:String!, $repo:String!, $number:Int!, $cursor:String) { repository(owner:$owner,name:$repo) { pullRequest(number:$number) { reviewThreads(first:100,after:$cursor) { nodes { id isResolved comments(first:100) { nodes { fullDatabaseId author { login } pullRequestReview { fullDatabaseId } } } pageInfo { hasNextPage endCursor } } pageInfo { hasNextPage endCursor } } } } }`
+	const query = `query($owner:String!, $repo:String!, $number:Int!, $cursor:String) { repository(owner:$owner,name:$repo) { pullRequest(number:$number) { reviewThreads(first:100,after:$cursor) { nodes { id isResolved comments(first:100) { nodes { fullDatabaseId body author { login } pullRequestReview { fullDatabaseId } } } pageInfo { hasNextPage endCursor } } pageInfo { hasNextPage endCursor } } } } }`
 	type gqlComment struct {
 		DatabaseID string `json:"fullDatabaseId"`
+		Body       string `json:"body"`
 		Author     *struct {
 			Login string `json:"login"`
 		} `json:"author"`
@@ -342,7 +343,7 @@ func (c *Client) ListPullReviewComments(ctx context.Context, owner, repo string,
 				if thread.IsResolved {
 					resolver = &gitea.User{Login: "resolved"}
 				}
-				result = append(result, gitea.PullReviewComment{ID: commentID, User: gitea.User{Login: login}, Resolver: resolver})
+				result = append(result, gitea.PullReviewComment{ID: commentID, Body: comment.Body, User: gitea.User{Login: login}, Resolver: resolver})
 				c.threadMu.Lock()
 				c.threadIDs[commentID] = thread.ID
 				c.threadMu.Unlock()

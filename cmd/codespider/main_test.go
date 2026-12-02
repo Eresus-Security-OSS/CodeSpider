@@ -41,7 +41,7 @@ func TestHTTPEndpoints(t *testing.T) {
 	pool := worker.NewPool(worker.Config{Workers: 1, Store: st, Metrics: mc, Events: broker, Memory: mem})
 	auditLog := audit.NewLogger(t.TempDir())
 	og, _ := orggraph.Open("")
-	handler := buildHTTPHandler(cfg, pool, st, mc, broker, mem, auditLog, og, nil)
+	handler := buildHTTPHandler(cfg, pool, st, mc, broker, mem, auditLog, og, nil, nil)
 
 	// /healthz
 	rec := httptest.NewRecorder()
@@ -108,7 +108,7 @@ func TestBuildHTTPHandlerRoutesGitHubWebhook(t *testing.T) {
 	}
 	mc := metrics.NewCollector()
 	pool := worker.NewPool(worker.Config{Workers: 1, Store: st, Metrics: mc, Memory: mem})
-	handler := buildHTTPHandler(cfg, pool, st, mc, events.NewBroker(10), mem, audit.NewLogger(t.TempDir()), nil, nil)
+	handler := buildHTTPHandler(cfg, pool, st, mc, events.NewBroker(10), mem, audit.NewLogger(t.TempDir()), nil, nil, nil)
 	payload := []byte(`{"action":"opened","number":4,"repository":{"id":1,"full_name":"acme/api","clone_url":"https://github.com/acme/api.git"},"sender":{"login":"alice","type":"User"},"pull_request":{"number":4,"title":"Change","user":{"login":"alice","type":"User"},"base":{"ref":"main","repo":{"id":1,"full_name":"acme/api","clone_url":"https://github.com/acme/api.git"}},"head":{"ref":"topic","sha":"deadbeef","repo":{"id":1,"full_name":"acme/api","clone_url":"https://github.com/acme/api.git"}}}}`)
 	mac := hmac.New(sha256.New, []byte(cfg.GitHubWebhookSecret))
 	_, _ = mac.Write(payload)
@@ -119,6 +119,27 @@ func TestBuildHTTPHandlerRoutesGitHubWebhook(t *testing.T) {
 	handler.ServeHTTP(rec, req)
 	if rec.Code != http.StatusAccepted || pool.QueueDepth() != 1 {
 		t.Fatalf("GitHub webhook did not enqueue: status=%d depth=%d body=%s", rec.Code, pool.QueueDepth(), rec.Body.String())
+	}
+
+	draft := []byte(`{"action":"opened","number":5,"repository":{"full_name":"acme/api"},"pull_request":{"number":5,"draft":true,"head":{"sha":"feedface"}}}`)
+	mac.Reset()
+	_, _ = mac.Write(draft)
+	req = httptest.NewRequest(http.MethodPost, "/webhook", bytes.NewReader(draft))
+	req.Header.Set("X-GitHub-Event", "pull_request")
+	req.Header.Set("X-Hub-Signature-256", "sha256="+hex.EncodeToString(mac.Sum(nil)))
+	rec = httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK || pool.QueueDepth() != 1 {
+		t.Fatalf("draft should be recorded without queueing: status=%d depth=%d", rec.Code, pool.QueueDepth())
+	}
+	rec = httptest.NewRecorder()
+	handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/reviews?repo=acme/api&status=skipped", nil))
+	var history struct {
+		Items []store.RunRecord `json:"items"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &history); err != nil || len(history.Items) != 1 ||
+		history.Items[0].HeadSHA != "feedface" || history.Items[0].Stage != "webhook" || history.Items[0].Reason == "" {
+		t.Fatalf("draft reason missing from review history: status=%d body=%s", rec.Code, rec.Body.String())
 	}
 }
 
@@ -135,7 +156,7 @@ func TestSessionCookieAdminAuthAndMemoryAPI(t *testing.T) {
 	}
 	mc := metrics.NewCollector()
 	pool := worker.NewPool(worker.Config{Workers: 1, Store: st, Metrics: mc, Memory: mem})
-	handler := buildHTTPHandler(cfg, pool, st, mc, events.NewBroker(10), mem, audit.NewLogger(t.TempDir()), nil, nil)
+	handler := buildHTTPHandler(cfg, pool, st, mc, events.NewBroker(10), mem, audit.NewLogger(t.TempDir()), nil, nil, nil)
 
 	// /status requires admin token (query string ?token= must NOT work)
 	rec := httptest.NewRecorder()

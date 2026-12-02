@@ -25,6 +25,7 @@ type WebhookHandler struct {
 	IgnoreBots  bool
 	OnTrigger   func(gitea.ReviewTrigger) error
 	OnEvent     func(eventType, outcome string)
+	OnSkipped   func(owner, repo string, number int64, sha, reason string)
 }
 
 func (h *WebhookHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -112,6 +113,15 @@ type pullRequestWebhook struct {
 	Sender      user              `json:"sender"`
 }
 
+func (h *WebhookHandler) recordPRSkip(ev pullRequestWebhook, reason string) {
+	if h.OnSkipped != nil {
+		owner, repo, err := splitRepo(ev.Repository.FullName)
+		if err == nil {
+			h.OnSkipped(owner, repo, firstNumber(ev.Number, ev.PullRequest.Number), ev.PullRequest.Head.SHA, reason)
+		}
+	}
+}
+
 func (h *WebhookHandler) parseEvent(eventType string, payload []byte) (gitea.ReviewTrigger, bool, error) {
 	switch eventType {
 	case "pull_request":
@@ -123,9 +133,11 @@ func (h *WebhookHandler) parseEvent(eventType string, payload []byte) (gitea.Rev
 			return gitea.ReviewTrigger{}, false, nil
 		}
 		if h.SkipDrafts && ev.PullRequest.Draft {
+			h.recordPRSkip(ev, "draft")
 			return gitea.ReviewTrigger{}, false, nil
 		}
 		if h.ignoredUser(ev.PullRequest.User) || h.ignoredUser(ev.Sender) {
+			h.recordPRSkip(ev, "bot")
 			return gitea.ReviewTrigger{}, false, nil
 		}
 		owner, repo, err := splitRepo(ev.Repository.FullName)

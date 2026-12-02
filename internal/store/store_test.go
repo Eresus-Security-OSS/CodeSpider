@@ -26,6 +26,8 @@ func TestStorePersistenceAndQueries(t *testing.T) {
 		InlineComments: 2,
 		DurationMs:     1200,
 		Status:         "success",
+		Stage:          "complete",
+		Reason:         "review_completed",
 		FinishedAt:     time.Now().UTC(),
 	})
 	if err != nil {
@@ -51,7 +53,7 @@ func TestStorePersistenceAndQueries(t *testing.T) {
 		t.Fatal("expected persisted SHA across reopen")
 	}
 	runs := st2.RecentRuns()
-	if len(runs) != 1 || runs[0].DurationMs != 1200 {
+	if len(runs) != 1 || runs[0].DurationMs != 1200 || runs[0].Stage != "complete" || runs[0].Reason != "review_completed" {
 		t.Fatalf("unexpected persisted runs: %+v", runs)
 	}
 
@@ -70,5 +72,28 @@ func TestStorePersistenceAndQueries(t *testing.T) {
 	capped := st2.RecentRuns()
 	if len(capped) != 100 || capped[len(capped)-1].DurationMs != 119 {
 		t.Fatalf("expected 100 capped runs ending at 119, got len=%d last=%d", len(capped), capped[len(capped)-1].DurationMs)
+	}
+}
+
+func TestSkippedRunDoesNotMarkCommitReviewed(t *testing.T) {
+	st, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	prKey := PRKey("acme", "api", 17)
+	if err := st.RecordRun(RunRecord{
+		PRKey:      prKey,
+		Kind:       "pr_review",
+		HeadSHA:    "sha-skipped",
+		Status:     "skipped",
+		Stage:      "filter",
+		Reason:     "draft",
+		FinishedAt: time.Now().UTC(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if st.IsAlreadyReviewed(prKey, "sha-skipped") {
+		t.Fatal("skipped commits must not be marked reviewed")
 	}
 }

@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 )
 
@@ -142,7 +143,9 @@ func TestWebhookSkipsDraftAndBotPRs(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			triggered := false
+			skipped := ""
 			h := &WebhookHandler{
+				Secret:      "webhook-fixture",
 				BotUsername: "codespider",
 				SkipDrafts:  true,
 				IgnoreBots:  true,
@@ -150,9 +153,16 @@ func TestWebhookSkipsDraftAndBotPRs(t *testing.T) {
 					triggered = true
 					return nil
 				},
+				OnSkipped: func(owner, repo string, number int64, sha, reason string) {
+					if owner != "acme" || repo != "api" || number < 10 || sha != "abc" {
+						t.Fatalf("unexpected skipped PR: %s/%s#%d %s", owner, repo, number, sha)
+					}
+					skipped = reason
+				},
 			}
 			req := httptest.NewRequest(http.MethodPost, "/webhook", bytes.NewReader([]byte(tc.payload)))
 			req.Header.Set("X-Gitea-Event", "pull_request")
+			req.Header.Set("X-Gitea-Signature", signPayload(h.Secret, []byte(tc.payload)))
 			rec := httptest.NewRecorder()
 			h.ServeHTTP(rec, req)
 			if rec.Code != http.StatusOK {
@@ -160,6 +170,13 @@ func TestWebhookSkipsDraftAndBotPRs(t *testing.T) {
 			}
 			if triggered {
 				t.Fatalf("expected %s PR to be skipped", tc.name)
+			}
+			expected := "draft"
+			if strings.HasPrefix(tc.name, "bot") {
+				expected = "bot"
+			}
+			if skipped != expected {
+				t.Fatalf("skip reason = %q, want %q", skipped, expected)
 			}
 		})
 	}

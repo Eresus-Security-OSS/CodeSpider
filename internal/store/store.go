@@ -13,7 +13,7 @@ import (
 	"github.com/Eresus-Security-OSS/CodeSpider/internal/evidence"
 )
 
-// RunRecord captures the outcome of a single agent review or reply run.
+// RunRecord captures an agent run or a durable review lifecycle outcome.
 type RunRecord struct {
 	PRKey          string             `json:"pr_key"`
 	Kind           string             `json:"kind"`
@@ -25,9 +25,10 @@ type RunRecord struct {
 	InlineComments int                `json:"inline_comments"`
 	Findings       []evidence.Finding `json:"findings,omitempty"`
 	Stages         []string           `json:"stages,omitempty"`
+	Stage          string             `json:"stage,omitempty"`
+	Reason         string             `json:"reason,omitempty"` // Stable code, never raw error text.
 	DurationMs     int64              `json:"duration_ms,omitempty"`
-	Status         string             `json:"status"` // success, failed, canceled
-	Error          string             `json:"error,omitempty"`
+	Status         string             `json:"status"` // queued, started, skipped, failed, canceled, stale, superseded, timeout, success.
 	FinishedAt     time.Time          `json:"finished_at"`
 }
 

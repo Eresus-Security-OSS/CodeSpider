@@ -92,7 +92,8 @@ func TestRunnerExecutesToolLoopAndSubmitsReview(t *testing.T) {
 	if err != nil {
 		t.Fatalf("runner.Run failed: %v", err)
 	}
-	if !res.Submitted || res.InlineComments != 1 || res.StepsUsed != 2 || res.TokensUsed != 250 {
+	if !res.Submitted || res.InlineComments != 0 || res.StepsUsed != 2 || res.TokensUsed != 250 ||
+		!strings.Contains(res.Summary, "Check error return") {
 		t.Fatalf("unexpected run result: %+v", res)
 	}
 }
@@ -129,7 +130,8 @@ func TestRunnerAutoSubmitsStagedCommentsOnBudgetExhaustion(t *testing.T) {
 	if err != nil {
 		t.Fatalf("runner.Run failed: %v", err)
 	}
-	if !res.Submitted || res.InlineComments != 1 {
+	if !res.Submitted || res.InlineComments != 0 || res.Verdict != "COMMENT" ||
+		!strings.Contains(res.Summary, "MODEL INFERENCE") {
 		t.Fatalf("expected auto-submit on budget exhaustion, got: %+v", res)
 	}
 }
@@ -223,11 +225,9 @@ func TestRunnerModelRoutingAndBlueTeamRefutation(t *testing.T) {
 	if res.ModelUsed != "gpt-5-mini" || len(usedModels) != 2 || usedModels[0] != "gpt-5-mini" {
 		t.Fatalf("expected FastModel routing, got model=%q used=%v", res.ModelUsed, usedModels)
 	}
-	if !res.Submitted || res.InlineComments != 1 || res.BlueTeamRefuted != 1 {
-		t.Fatalf("expected 1 confirmed and 1 refuted comment, got %+v", res)
-	}
-	if !strings.Contains(reg.State.SnapshotComments()[0].Body, "[MODEL CORROBORATED]") {
-		t.Fatalf("expected corroborated badge on surviving comment, got: %s", reg.State.SnapshotComments()[0].Body)
+	if !res.Submitted || res.InlineComments != 0 || res.BlueTeamRefuted != 1 ||
+		!strings.Contains(res.Summary, "[MODEL CORROBORATED]") {
+		t.Fatalf("expected one corroborated finding in the summary and one refutation, got %+v", res)
 	}
 }
 

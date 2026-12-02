@@ -36,6 +36,7 @@ import (
 	"github.com/Eresus-Security-OSS/CodeSpider/internal/metrics"
 	"github.com/Eresus-Security-OSS/CodeSpider/internal/opsintel"
 	"github.com/Eresus-Security-OSS/CodeSpider/internal/orggraph"
+	"github.com/Eresus-Security-OSS/CodeSpider/internal/pilot"
 	githubprovider "github.com/Eresus-Security-OSS/CodeSpider/internal/provider/github"
 	"github.com/Eresus-Security-OSS/CodeSpider/internal/sandbox"
 	"github.com/Eresus-Security-OSS/CodeSpider/internal/security"
@@ -61,6 +62,8 @@ func main() {
 			os.Exit(runDoctorCLI(os.Args[2:], os.Stdout, os.Stderr))
 		case "example":
 			os.Exit(runExampleCLI(os.Args[2:], os.Stdout, os.Stderr))
+		case "review-local":
+			os.Exit(runReviewLocalCLI(os.Args[2:], os.Stdout, os.Stderr))
 		case "version", "--version", "-version":
 			os.Exit(runVersionCLI(os.Stdout))
 		case "update":
@@ -91,6 +94,11 @@ func main() {
 	st, err := store.Open(cfg.DataDir)
 	if err != nil {
 		logger.Error("failed to open state store", "err", err)
+		os.Exit(1)
+	}
+	pilots, err := pilot.Open(cfg.DataDir)
+	if err != nil {
+		logger.Error("failed to open silent pilot store", "err", err)
 		os.Exit(1)
 	}
 	memStore, err := memory.Open(cfg.DataDir)
@@ -163,6 +171,7 @@ func main() {
 		Events:                    eventBroker,
 		Audit:                     auditLog,
 		Memory:                    memStore,
+		Pilot:                     pilots,
 		OrgGraph:                  orgGraph,
 		OpsIntel:                  opsCorrelator,
 		Sandbox: sandbox.NewExecutor(sandbox.Config{
@@ -227,7 +236,7 @@ func main() {
 
 	srv := &http.Server{
 		Addr:              cfg.ListenAddr,
-		Handler:           buildHTTPHandler(cfg, pool, st, metricsCollector, eventBroker, memStore, auditLog, orgGraph, updateMonitor),
+		Handler:           buildHTTPHandler(cfg, pool, st, metricsCollector, eventBroker, memStore, auditLog, orgGraph, updateMonitor, pilots),
 		ReadHeaderTimeout: 10 * time.Second,
 	}
 
@@ -249,7 +258,7 @@ func main() {
 	logger.Info("CodeSpider stopped cleanly")
 }
 
-func buildHTTPHandler(cfg config.Config, pool *worker.Pool, st *store.Store, mc *metrics.Collector, broker *events.Broker, mem *memory.Store, auditLog *audit.Logger, orgGraph *orggraph.Graph, updates *update.Monitor) http.Handler {
+func buildHTTPHandler(cfg config.Config, pool *worker.Pool, st *store.Store, mc *metrics.Collector, broker *events.Broker, mem *memory.Store, auditLog *audit.Logger, orgGraph *orggraph.Graph, updates *update.Monitor, pilots *pilot.Store) http.Handler {
 	mux := http.NewServeMux()
 	registerOperationsAPI(mux, cfg.AdminToken, apiDeps{
 		pool:      pool,
@@ -259,6 +268,9 @@ func buildHTTPHandler(cfg config.Config, pool *worker.Pool, st *store.Store, mc 
 		langReg:   lang.NewDefaultRegistry(),
 		skillsDir: cfg.AgentSkillsDir,
 	})
+	if pilots != nil {
+		registerPilotAPI(mux, cfg.AdminToken, pilots)
+	}
 	if cfg.ForgeProvider == "github" {
 		mux.Handle("/webhook", &githubprovider.WebhookHandler{
 			Secret:      cfg.GitHubWebhookSecret,
@@ -267,6 +279,7 @@ func buildHTTPHandler(cfg config.Config, pool *worker.Pool, st *store.Store, mc 
 			IgnoreBots:  cfg.IgnoreBotPRs,
 			OnTrigger:   pool.Enqueue,
 			OnEvent:     mc.RecordWebhook,
+			OnSkipped:   pool.RecordWebhookSkip,
 		})
 	} else {
 		mux.Handle("/webhook", &gitea.WebhookHandler{
@@ -277,6 +290,7 @@ func buildHTTPHandler(cfg config.Config, pool *worker.Pool, st *store.Store, mc 
 			IgnoreBots:    cfg.IgnoreBotPRs,
 			OnTrigger:     pool.Enqueue,
 			OnEvent:       mc.RecordWebhook,
+			OnSkipped:     pool.RecordWebhookSkip,
 		})
 	}
 	mux.HandleFunc("/healthz", func(w http.ResponseWriter, r *http.Request) {

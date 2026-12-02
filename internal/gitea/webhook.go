@@ -55,6 +55,7 @@ type WebhookHandler struct {
 	IgnoreBots    bool
 	OnTrigger     func(ReviewTrigger) error
 	OnEvent       func(eventType, outcome string)
+	OnSkipped     func(owner, repo string, number int64, sha, reason string)
 }
 
 // ServeHTTP handles incoming Gitea webhook HTTP requests.
@@ -132,6 +133,13 @@ func VerifySignature(secret string, payload []byte, signatureHex string) bool {
 	return hmac.Equal(sig, expected)
 }
 
+func (h *WebhookHandler) recordPRSkip(fullName string, pr PullRequest, reason string) {
+	if h.OnSkipped != nil {
+		owner, repo := splitFullName(fullName)
+		h.OnSkipped(owner, repo, pr.Number, pr.Head.SHA, reason)
+	}
+}
+
 func (h *WebhookHandler) parseEvent(eventType string, payload []byte) (ReviewTrigger, bool, error) {
 	switch eventType {
 	case "pull_request":
@@ -143,14 +151,17 @@ func (h *WebhookHandler) parseEvent(eventType string, payload []byte) (ReviewTri
 			return ReviewTrigger{}, false, nil
 		}
 		if h.SkipDrafts && IsDraftPR(ev.PullRequest) {
+			h.recordPRSkip(ev.Repository.FullName, ev.PullRequest, "draft")
 			return ReviewTrigger{}, false, nil
 		}
 		prAuthor := firstNonEmpty(ev.PullRequest.User.Username, ev.PullRequest.User.Login)
 		sender := firstNonEmpty(ev.Sender.Username, ev.Sender.Login)
 		if h.BotUsername != "" && (strings.EqualFold(prAuthor, h.BotUsername) || strings.EqualFold(sender, h.BotUsername)) {
+			h.recordPRSkip(ev.Repository.FullName, ev.PullRequest, "bot")
 			return ReviewTrigger{}, false, nil
 		}
 		if h.IgnoreBots && (IsBotUser(ev.PullRequest.User) || IsBotUser(ev.Sender)) {
+			h.recordPRSkip(ev.Repository.FullName, ev.PullRequest, "bot")
 			return ReviewTrigger{}, false, nil
 		}
 		owner, repo := splitFullName(ev.Repository.FullName)

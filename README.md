@@ -134,8 +134,20 @@ Use a hosted provider or deploy a model on your own infrastructure.
 go run ./cmd/codespider example
 ```
 
-The example prints a Go API change and the finding from CodeSpider's contract
-analyzer. No forge account, model, daemon configuration, or network is needed.
+The example explains the Go API change and prints the actual analyzer finding.
+Pass `-diff` to also see the unified patch (`-` removed lines, `+` added lines).
+No forge account, model, daemon configuration, or network is needed.
+
+### Review your own local commits
+
+```bash
+codespider review-local --base main
+```
+
+Run from a local Git repository with `main` available. This compares committed
+`HEAD` with its merge base against `main`; staged and unstaged edits are not
+included. The review uses static analysis without running repository code,
+starting a model, or contacting a forge.
 
 ### Check your configuration
 
@@ -193,6 +205,25 @@ export CODESPIDER_CONFIG_PATH=/path/to/codespider.yaml
 DOCKER_BUILDKIT=1 docker compose \
   -f docker-compose.dev.yaml up -d --build
 ```
+
+## Operate a review deployment
+
+Open `/dashboard` and select **Reviews & Evidence** to filter review history
+by repository or status. Each entry identifies the PR and commit; the
+stage and reason distinguish a skipped draft, a full queue, a superseded
+review, and a failure during review or publication.
+
+To evaluate before posting, configure an admin token and select **Silent
+Pilot**. Start a seven-day pilot for `owner/repo`, then open or update PRs as
+usual. Automatic reviews collected during the pilot run static analysis
+without inference and without publishing comments or commit statuses.
+Load the report and rate candidate findings **Useful** or **Noise**.
+Already collected commits do not publish retroactively when the pilot ends.
+Failed attempts can retry on a later webhook or reconciliation after a
+one-minute cooldown, up to three attempts per commit while the pilot is active.
+Commits whose PR head moved are not retried.
+Manual review commands and reviews already in flight when the pilot starts
+are not switched into pilot mode.
 
 ## HTTP Endpoints
 

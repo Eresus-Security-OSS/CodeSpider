@@ -9,6 +9,7 @@ import (
 	"io/fs"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -28,31 +29,41 @@ type Handler func(ctx context.Context, rawArgs string) (string, error)
 
 // ReviewState collects inline comments, structured evidence findings, and tracks review submission.
 type ReviewState struct {
-	mu             sync.Mutex
-	InlineComments []gitea.ReviewComment
-	Findings       []evidence.Finding
-	OutOfDiffNotes []string
-	Submitted      bool
-	flushed        bool
-	Summary        string
-	Verdict        string
-	hasCritical    bool
-	seen           map[string]struct{}
+	mu                    sync.Mutex
+	InlineComments        []gitea.ReviewComment
+	Findings              []evidence.Finding
+	OutOfDiffNotes        []string
+	Submitted             bool
+	flushed               bool
+	flushing              bool
+	commentFindingIndices []int
+	publishedComments     []gitea.ReviewComment
+	Summary               string
+	Verdict               string
+	hasCritical           bool
+	seen                  map[string]struct{}
 }
 
-// CommentCount returns the number of staged inline comments.
+// CommentCount returns the number of currently staged or published inline comments.
 func (s *ReviewState) CommentCount() int {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.flushed {
+		return len(s.publishedComments)
+	}
 	return len(s.InlineComments)
 }
 
-// SnapshotComments returns a copy of currently staged inline comments.
+// SnapshotComments returns a copy of currently staged or published inline comments.
 func (s *ReviewState) SnapshotComments() []gitea.ReviewComment {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	out := make([]gitea.ReviewComment, len(s.InlineComments))
-	copy(out, s.InlineComments)
+	comments := s.InlineComments
+	if s.flushed {
+		comments = s.publishedComments
+	}
+	out := make([]gitea.ReviewComment, len(comments))
+	copy(out, comments)
 	return out
 }
 
@@ -78,17 +89,28 @@ func (s *ReviewState) RemoveCommentsByIndices(indices []int) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	kept := make([]gitea.ReviewComment, 0, len(s.InlineComments))
+	keptFindingIndices := make([]int, 0, len(s.commentFindingIndices))
 	for i, c := range s.InlineComments {
-		if !drop[i] {
-			kept = append(kept, c)
+		findingIndex := s.findingIndexForComment(i)
+		if drop[i] {
+			if findingIndex >= 0 && findingIndex < len(s.Findings) {
+				s.Findings[findingIndex].State = evidence.StateRefuted
+			}
+			continue
 		}
+		kept = append(kept, c)
+		keptFindingIndices = append(keptFindingIndices, findingIndex)
 	}
 	s.InlineComments = kept
-	for i := range s.Findings {
-		if drop[i] {
-			s.Findings[i].State = evidence.StateRefuted
-		}
+	s.commentFindingIndices = keptFindingIndices
+}
+
+// findingIndexForComment maps a staged comment to its finding while the state lock is held.
+func (s *ReviewState) findingIndexForComment(commentIndex int) int {
+	if commentIndex >= 0 && commentIndex < len(s.commentFindingIndices) {
+		return s.commentFindingIndices[commentIndex]
 	}
+	return commentIndex
 }
 
 // MarkCorroborated updates staged inline comments at the given indices to model_corroborated
@@ -104,8 +126,9 @@ func (s *ReviewState) MarkCorroborated(indices []int) {
 			if !strings.Contains(s.InlineComments[idx].Body, "[MODEL CORROBORATED]") {
 				s.InlineComments[idx].Body = "**[MODEL CORROBORATED]** " + s.InlineComments[idx].Body
 			}
-			if idx < len(s.Findings) {
-				s.Findings[idx].State = evidence.StateModelCorroborated
+			findingIndex := s.findingIndexForComment(idx)
+			if findingIndex >= 0 && findingIndex < len(s.Findings) {
+				s.Findings[findingIndex].State = evidence.StateModelCorroborated
 			}
 		}
 	}
@@ -127,6 +150,9 @@ func (s *ReviewState) FinalSummaryAndVerdict() (string, string) {
 func (s *ReviewState) StageSummary(summary, verdict string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.flushed || s.flushing {
+		return
+	}
 	s.Summary = summary
 	s.Verdict = verdict
 	s.Submitted = true
@@ -405,16 +431,31 @@ func NewRegistry(p Params) *Registry {
 			// move the finding into summary notes rather than failing forge review creation.
 			if len(validLines) > 0 && !isLineInDiff(validLines, args.Path, args.Line) {
 				reg.State.mu.Lock()
-				if strings.EqualFold(strings.TrimSpace(args.Severity), "critical") {
-					reg.State.hasCritical = true
+				if reg.State.flushing || reg.State.flushed {
+					reg.State.mu.Unlock()
+					return "review already submitted; inline finding was not staged", nil
 				}
-				reg.State.OutOfDiffNotes = append(reg.State.OutOfDiffNotes, fmt.Sprintf("- **%s:%d** — %s", args.Path, args.Line, body))
+				if reg.State.seen == nil {
+					reg.State.seen = make(map[string]struct{})
+				}
+				noteKey := fmt.Sprintf("out-of-diff:%s:%d:%s", args.Path, args.Line, body)
+				if _, exists := reg.State.seen[noteKey]; exists {
+					reg.State.mu.Unlock()
+					return fmt.Sprintf("duplicate finding on %s:%d skipped", args.Path, args.Line), nil
+				}
+				reg.State.seen[noteKey] = struct{}{}
+				modelNote := "**[MODEL INFERENCE — NOT INDEPENDENTLY VERIFIED]** " + body
+				reg.State.OutOfDiffNotes = append(reg.State.OutOfDiffNotes, fmt.Sprintf("- **%s:%d** — %s", args.Path, args.Line, modelNote))
 				reg.State.mu.Unlock()
 				return fmt.Sprintf("line %s:%d is outside diff hunks; recorded in review summary notes", args.Path, args.Line), nil
 			}
 
 			dedupKey := fmt.Sprintf("%s:%d:%s", args.Path, args.Line, body)
 			reg.State.mu.Lock()
+			if reg.State.flushing || reg.State.flushed {
+				reg.State.mu.Unlock()
+				return "review already submitted; inline finding was not staged", nil
+			}
 			if reg.State.seen == nil {
 				reg.State.seen = make(map[string]struct{})
 			}
@@ -423,16 +464,14 @@ func NewRegistry(p Params) *Registry {
 				return fmt.Sprintf("duplicate inline comment on %s:%d skipped", args.Path, args.Line), nil
 			}
 			reg.State.seen[dedupKey] = struct{}{}
-			if strings.EqualFold(strings.TrimSpace(args.Severity), "critical") {
-				reg.State.hasCritical = true
-			}
+
 			reg.State.InlineComments = append(reg.State.InlineComments, gitea.ReviewComment{
 				Path:       args.Path,
 				NewLineNum: args.Line,
 				Body:       body,
 			})
 			f := evidence.Finding{
-				Fingerprint: evidence.ComputeFingerprint("CS-LLM-001", "agent", args.Path, fmt.Sprintf("%s:%d", args.Path, args.Line)),
+				Fingerprint: evidence.ComputeFingerprint("CS-LLM-001", "agent", filepath.ToSlash(args.Path), strings.ToLower(strings.Join(strings.Fields(args.Body), " "))),
 				RuleID:      "CS-LLM-001",
 				Category:    "agent",
 				Severity:    strings.ToLower(strings.TrimSpace(args.Severity)),
@@ -444,6 +483,8 @@ func NewRegistry(p Params) *Registry {
 				Body:        args.Body,
 				Suggestion:  stripCodeFences(args.Suggestion),
 			}
+			findingIndex := len(reg.State.Findings)
+			reg.State.commentFindingIndices = append(reg.State.commentFindingIndices, findingIndex)
 			reg.State.Findings = append(reg.State.Findings, f)
 			count := len(reg.State.InlineComments)
 			reg.State.mu.Unlock()
@@ -470,6 +511,10 @@ func NewRegistry(p Params) *Registry {
 				verdict = "COMMENT"
 			}
 			reg.State.mu.Lock()
+			if reg.State.flushing || reg.State.flushed {
+				reg.State.mu.Unlock()
+				return "review already submitted", nil
+			}
 			reg.State.Summary = args.Summary
 			reg.State.Verdict = verdict
 			reg.State.Submitted = true
@@ -536,8 +581,8 @@ func NewRegistry(p Params) *Registry {
 	return reg
 }
 
-// ConsolidateFindings merges statically supported deterministic findings into ReviewState
-// without duplicating LLM comments already targeting the same file/line, and upgrades Verdict on criticals.
+// ConsolidateFindings merges overlapping model notes with deterministic evidence, stages remaining findings,
+// and upgrades Verdict for evidence-backed criticals.
 func (r *Registry) ConsolidateFindings(detFindings []evidence.Finding, minSeverity string) {
 	if len(detFindings) == 0 {
 		return
@@ -551,50 +596,60 @@ func (r *Registry) ConsolidateFindings(detFindings []evidence.Finding, minSeveri
 		if minSeverity != "" && severityRank(df.Severity) < severityRank(minSeverity) {
 			continue
 		}
-		if strings.EqualFold(df.Severity, "critical") {
-			r.State.hasCritical = true
+		if df.Fingerprint == "" {
+			df.Fingerprint = findingFingerprint(df)
 		}
-
-		// Check if an existing LLM comment already covers the same file and nearby line (+/- 3).
-		matched := false
-		for i := range r.State.InlineComments {
-			c := &r.State.InlineComments[i]
-			if filepath.ToSlash(c.Path) == filepath.ToSlash(df.Path) && absInt64(c.NewLineNum-df.EndLine) <= 3 {
-				if !strings.Contains(c.Body, "[STATICALLY SUPPORTED]") {
-					c.Body = "**[STATICALLY SUPPORTED]** " + c.Body
-				}
-				if i < len(r.State.Findings) {
-					r.State.Findings[i].State = evidence.StateStaticallySupported
-					r.State.Findings[i].Evidence = append(r.State.Findings[i].Evidence, df.Evidence...)
-				}
-				matched = true
-				break
-			}
+		if r.State.seen == nil {
+			r.State.seen = make(map[string]struct{})
 		}
-		if matched {
+		dedupKey := "deterministic:" + findingFingerprint(df)
+		if _, exists := r.State.seen[dedupKey]; exists {
 			continue
 		}
-
+		r.State.seen[dedupKey] = struct{}{}
+		if isInlineEvidence(df.State) && strings.EqualFold(df.Severity, "critical") {
+			r.State.hasCritical = true
+		}
 		body := df.RenderInlineBody()
+		if df.State == evidence.StateStaticallySupported {
+			body = "**[DETERMINISTIC EVIDENCE]** " + body
+		}
 		if len(validLines) > 0 && !isLineInDiff(validLines, df.Path, df.EndLine) {
 			r.State.OutOfDiffNotes = append(r.State.OutOfDiffNotes, fmt.Sprintf("- **%s:%d** — %s", df.Path, df.EndLine, body))
 			continue
 		}
 
-		if r.State.seen == nil {
-			r.State.seen = make(map[string]struct{})
+		matchedModelFinding := false
+		if isInlineEvidence(df.State) {
+			for i := range r.State.InlineComments {
+				comment := &r.State.InlineComments[i]
+				if filepath.ToSlash(comment.Path) != filepath.ToSlash(df.Path) || absInt64(comment.NewLineNum-df.EndLine) > 3 {
+					continue
+				}
+				findingIndex := r.State.findingIndexForComment(i)
+				if findingIndex < 0 || findingIndex >= len(r.State.Findings) {
+					continue
+				}
+				state := r.State.Findings[findingIndex].State
+				if state != evidence.StateCandidate && state != evidence.StateModelCorroborated {
+					continue
+				}
+				comment.Body = body
+				r.State.Findings[findingIndex] = df
+				matchedModelFinding = true
+				break
+			}
 		}
-		dedupKey := fmt.Sprintf("%s:%d:%s", df.Path, df.EndLine, df.RuleID)
-		if _, exists := r.State.seen[dedupKey]; exists {
+		if matchedModelFinding {
 			continue
 		}
-		r.State.seen[dedupKey] = struct{}{}
 		r.State.InlineComments = append(r.State.InlineComments, gitea.ReviewComment{
 			Path:       df.Path,
 			NewLineNum: df.EndLine,
 			Body:       body,
 		})
 		r.State.Findings = append(r.State.Findings, df)
+		r.State.commentFindingIndices = append(r.State.commentFindingIndices, len(r.State.Findings)-1)
 	}
 
 	if r.State.hasCritical && (r.State.Verdict == "" || r.State.Verdict == "COMMENT" || r.State.Verdict == "APPROVE") {
@@ -609,54 +664,374 @@ func absInt64(v int64) int64 {
 	return v
 }
 
-// FlushReview sends a staged PR review to the configured forge if it has not been flushed yet and DryRun is false.
-// It consolidates deterministic findings and verifies the remote PR head SHA before publication.
-func (r *Registry) FlushReview(ctx context.Context) error {
-	r.ConsolidateFindings(r.params.DeterministicFindings, r.params.MinSeverity)
-
+// FlushReview publishes an evidence-ranked review once, with no more than three inline comments.
+func (r *Registry) FlushReview(ctx context.Context) (err error) {
 	r.State.mu.Lock()
-	if !r.State.Submitted || r.State.flushed {
+	if !r.State.Submitted || r.State.flushed || r.State.flushing {
 		r.State.mu.Unlock()
 		return nil
 	}
+	r.State.flushing = true
+	r.State.mu.Unlock()
+
+	defer func() {
+		if err != nil {
+			r.State.mu.Lock()
+			r.State.flushing = false
+			r.State.mu.Unlock()
+		}
+	}()
+
+	r.ConsolidateFindings(r.params.DeterministicFindings, r.params.MinSeverity)
+
+	r.State.mu.Lock()
 	summary := r.State.Summary
-	if len(r.State.OutOfDiffNotes) > 0 {
-		summary = strings.TrimSpace(summary) + "\n\n### Additional Findings (Outside Diff Hunks)\n" + strings.Join(r.State.OutOfDiffNotes, "\n")
-	}
+	outOfDiffNotes := append([]string(nil), r.State.OutOfDiffNotes...)
 	verdict := r.State.Verdict
 	if verdict == "" {
 		verdict = "COMMENT"
+	} else if verdict == "REQUEST_CHANGES" && !r.State.hasCritical {
+		verdict = "COMMENT"
 	}
 	comments := append([]gitea.ReviewComment(nil), r.State.InlineComments...)
+	findings := append([]evidence.Finding(nil), r.State.Findings...)
+	commentFindingIndices := append([]int(nil), r.State.commentFindingIndices...)
 	r.State.mu.Unlock()
 
+	duplicateCheckUnavailable := false
+	existingMarkers := map[string]struct{}(nil)
 	if !r.params.DryRun && r.params.Forge != nil {
 		if r.params.Permissions != nil {
 			if err := policy.CheckSideEffectAllowed(policy.EffectPostReview, *r.params.Permissions); err != nil {
 				return err
 			}
 		}
+		var scanErr error
+		existingMarkers, scanErr = r.existingOwnedFindingMarkers(ctx, comments, findings, commentFindingIndices)
+		if scanErr != nil {
+			duplicateCheckUnavailable = true
+			existingMarkers = nil
+		}
+	}
+
+	inlineComments, modelNotes, overflowNotes, reportedNotes := prepareReviewComments(
+		comments, findings, commentFindingIndices, existingMarkers, duplicateCheckUnavailable,
+	)
+	summary = appendSummarySection(summary, "### Model inference and lower-confidence findings", modelNotes)
+	summary = appendSummarySection(summary, "### Additional evidence-backed findings (inline limit: 3)", overflowNotes)
+	summary = appendSummarySection(summary, "### Previously reported findings (not reposted inline)", reportedNotes)
+	summary = appendSummarySection(summary, "### Additional Findings (Outside Diff Hunks)", outOfDiffNotes)
+	summary = appendFindingManifest(summary, inlineComments)
+
+	if !r.params.DryRun && r.params.Forge != nil {
 		if r.params.VerifyHeadSHA != nil {
 			if err := r.params.VerifyHeadSHA(ctx); err != nil {
 				return err
 			}
 		}
-		err := r.params.Forge.SubmitReview(ctx, r.params.Trigger.Owner, r.params.Trigger.Repo, r.params.Trigger.PRNumber, gitea.CreateReviewRequest{
+		if err := r.params.Forge.SubmitReview(ctx, r.params.Trigger.Owner, r.params.Trigger.Repo, r.params.Trigger.PRNumber, gitea.CreateReviewRequest{
 			CommitID: r.params.Trigger.HeadSHA,
 			Body:     summary,
 			Event:    verdict,
-			Comments: comments,
-		})
-		if err != nil {
+			Comments: inlineComments,
+		}); err != nil {
 			return err
 		}
 	}
 
 	r.State.mu.Lock()
 	r.State.Summary = summary
+	r.State.Verdict = verdict
+	r.State.publishedComments = inlineComments
+	r.State.flushing = false
 	r.State.flushed = true
 	r.State.mu.Unlock()
 	return nil
+}
+
+func reviewAuthor(user gitea.User) string {
+	if login := strings.TrimSpace(user.Login); login != "" {
+		return login
+	}
+	return strings.TrimSpace(user.Username)
+}
+
+var findingMarkerPattern = regexp.MustCompile(`<!-- codespider:finding:[a-f0-9]{16} -->`)
+
+func appendFindingManifest(summary string, comments []gitea.ReviewComment) string {
+	markers := make(map[string]struct{}, len(comments))
+	for _, comment := range comments {
+		for _, marker := range findingMarkerPattern.FindAllString(comment.Body, -1) {
+			markers[marker] = struct{}{}
+		}
+	}
+	if len(markers) == 0 {
+		return summary
+	}
+	ordered := make([]string, 0, len(markers))
+	for marker := range markers {
+		ordered = append(ordered, marker)
+	}
+	sort.Strings(ordered)
+	if strings.TrimSpace(summary) != "" {
+		summary = strings.TrimRight(summary, "\r\n") + "\n\n"
+	}
+	return summary + strings.Join(ordered, "\n")
+}
+
+const maxInlineReviewComments = 3
+
+func (r *Registry) existingOwnedFindingMarkers(
+	ctx context.Context,
+	comments []gitea.ReviewComment,
+	findings []evidence.Finding,
+	commentFindingIndices []int,
+) (map[string]struct{}, error) {
+	found := make(map[string]struct{})
+	author := strings.TrimSpace(r.params.AuthorName)
+	if r.params.Forge == nil || author == "" {
+		return found, nil
+	}
+	lister, hasReviewComments := r.params.Forge.(provider.ReviewThreadResolver)
+
+	markers := make(map[string]struct{})
+	for i, comment := range comments {
+		finding := findingForComment(i, comment, findings, commentFindingIndices)
+		if isInlineEvidence(finding.State) {
+			markers[findingMarker(finding)] = struct{}{}
+		}
+	}
+	if len(markers) == 0 {
+		return found, nil
+	}
+
+	reviews, err := r.params.Forge.ListPullReviews(ctx, r.params.Trigger.Owner, r.params.Trigger.Repo, r.params.Trigger.PRNumber)
+	if err != nil {
+		return nil, fmt.Errorf("list prior PR reviews: %w", err)
+	}
+	for _, review := range reviews {
+		if review.ID == 0 || !strings.EqualFold(reviewAuthor(review.User), author) {
+			continue
+		}
+		for marker := range markers {
+			if strings.Contains(review.Body, marker) {
+				found[marker] = struct{}{}
+			}
+		}
+		if !hasReviewComments {
+			continue
+		}
+		reviewComments, err := lister.ListPullReviewComments(ctx, r.params.Trigger.Owner, r.params.Trigger.Repo, r.params.Trigger.PRNumber, review.ID)
+		if err != nil {
+			return nil, fmt.Errorf("list comments for prior PR review %d: %w", review.ID, err)
+		}
+		for _, comment := range reviewComments {
+			if !strings.EqualFold(reviewAuthor(comment.User), author) {
+				continue
+			}
+			for marker := range markers {
+				if strings.Contains(comment.Body, marker) {
+					found[marker] = struct{}{}
+				}
+			}
+		}
+	}
+	return found, nil
+}
+
+func prepareReviewComments(
+	comments []gitea.ReviewComment,
+	findings []evidence.Finding,
+	commentFindingIndices []int,
+	previouslyReported map[string]struct{},
+	suppressInline bool,
+) ([]gitea.ReviewComment, []string, []string, []string) {
+	type candidate struct {
+		comment gitea.ReviewComment
+		finding evidence.Finding
+		marker  string
+	}
+	candidates := make([]candidate, 0, len(comments))
+	for i, comment := range comments {
+		finding := findingForComment(i, comment, findings, commentFindingIndices)
+		if finding.State == evidence.StateRefuted {
+			continue
+		}
+		candidates = append(candidates, candidate{comment: comment, finding: finding, marker: findingMarker(finding)})
+	}
+	sort.SliceStable(candidates, func(i, j int) bool {
+		left, right := candidates[i], candidates[j]
+		if evidenceRank(left.finding.State) != evidenceRank(right.finding.State) {
+			return evidenceRank(left.finding.State) > evidenceRank(right.finding.State)
+		}
+		if severityRank(left.finding.Severity) != severityRank(right.finding.Severity) {
+			return severityRank(left.finding.Severity) > severityRank(right.finding.Severity)
+		}
+		if left.comment.Path != right.comment.Path {
+			return left.comment.Path < right.comment.Path
+		}
+		if left.comment.NewLineNum != right.comment.NewLineNum {
+			return left.comment.NewLineNum < right.comment.NewLineNum
+		}
+		return left.marker < right.marker
+	})
+
+	inline := make([]gitea.ReviewComment, 0, maxInlineReviewComments)
+	var modelNotes, overflowNotes, reportedNotes []string
+	seenMarkers := make(map[string]struct{}, len(candidates))
+	for _, candidate := range candidates {
+		if _, exists := previouslyReported[candidate.marker]; exists {
+			if _, alreadyNoted := seenMarkers[candidate.marker]; !alreadyNoted {
+				reportedNotes = append(reportedNotes, formatFindingSummaryNote(
+					"ALREADY REPORTED — duplicate inline comment suppressed", candidate.finding,
+				))
+			}
+			seenMarkers[candidate.marker] = struct{}{}
+			continue
+		}
+		if _, exists := seenMarkers[candidate.marker]; exists {
+			reportedNotes = append(reportedNotes, formatFindingSummaryNote(
+				"Duplicate staged finding suppressed", candidate.finding,
+			))
+			continue
+		}
+		seenMarkers[candidate.marker] = struct{}{}
+
+		if !isInlineEvidence(candidate.finding.State) {
+			modelNotes = append(modelNotes, formatFindingSummaryNote(
+				findingSummaryLabel(candidate.finding), candidate.finding,
+			))
+			continue
+		}
+		if suppressInline {
+			overflowNotes = append(overflowNotes, formatFindingSummaryNote(
+				"Previous review comments could not be checked; inline publication withheld to avoid duplicates", candidate.finding,
+			))
+			continue
+		}
+		if len(inline) == maxInlineReviewComments {
+			overflowNotes = append(overflowNotes, formatFindingSummaryNote(
+				"Evidence-backed finding retained because the inline comment limit was reached", candidate.finding,
+			))
+			continue
+		}
+		if candidate.finding.State == evidence.StateStaticallySupported &&
+			!strings.Contains(candidate.comment.Body, "[DETERMINISTIC EVIDENCE]") {
+			candidate.comment.Body = "**[DETERMINISTIC EVIDENCE]** " + candidate.comment.Body
+		}
+		candidate.comment.Body = appendFindingMarker(candidate.comment.Body, candidate.marker)
+		inline = append(inline, candidate.comment)
+	}
+	return inline, modelNotes, overflowNotes, reportedNotes
+}
+
+func findingForComment(commentIndex int, comment gitea.ReviewComment, findings []evidence.Finding, indices []int) evidence.Finding {
+	findingIndex := commentIndex
+	if commentIndex >= 0 && commentIndex < len(indices) {
+		findingIndex = indices[commentIndex]
+	}
+	if findingIndex >= 0 && findingIndex < len(findings) {
+		return findings[findingIndex]
+	}
+	return evidence.Finding{
+		Category: "agent",
+		Severity: "info",
+		State:    evidence.StateCandidate,
+		Path:     comment.Path,
+		EndLine:  comment.NewLineNum,
+		Body:     comment.Body,
+	}
+}
+
+func findingFingerprint(finding evidence.Finding) string {
+	if fingerprint := strings.TrimSpace(finding.Fingerprint); fingerprint != "" {
+		return fingerprint
+	}
+	identity := strings.TrimSpace(finding.Symbol)
+	if identity == "" {
+		identity = strings.ToLower(strings.Join(strings.Fields(finding.Body), " "))
+	}
+	if identity == "" {
+		identity = fmt.Sprintf("%s:%d", filepath.ToSlash(finding.Path), finding.EndLine)
+	}
+	return evidence.ComputeFingerprint(finding.RuleID, finding.Category, filepath.ToSlash(finding.Path), identity)
+}
+
+func findingMarker(finding evidence.Finding) string {
+	return "<!-- codespider:finding:" + findingFingerprint(finding) + " -->"
+}
+
+func appendFindingMarker(body, marker string) string {
+	if strings.Contains(body, marker) {
+		return body
+	}
+	return strings.TrimRight(body, "\r\n") + "\n\n" + marker
+}
+
+func evidenceRank(state evidence.State) int {
+	switch state {
+	case evidence.StateHumanConfirmed:
+		return 5
+	case evidence.StateDifferentiallyReproduced:
+		return 4
+	case evidence.StateTestReproduced:
+		return 3
+	case evidence.StateStaticallySupported:
+		return 2
+	case evidence.StateModelCorroborated:
+		return 1
+	default:
+		return 0
+	}
+}
+
+func isInlineEvidence(state evidence.State) bool {
+	switch state {
+	case evidence.StateHumanConfirmed, evidence.StateDifferentiallyReproduced,
+		evidence.StateTestReproduced, evidence.StateStaticallySupported:
+		return true
+	default:
+		return false
+	}
+}
+
+func findingSummaryLabel(finding evidence.Finding) string {
+	switch finding.State {
+	case evidence.StateCandidate:
+		if strings.EqualFold(strings.TrimSpace(finding.Category), "agent") {
+			return "MODEL INFERENCE — NOT INDEPENDENTLY VERIFIED"
+		}
+		return "UNVERIFIED FINDING — SOURCE NOT ESTABLISHED"
+	case evidence.StateModelCorroborated:
+		return "MODEL CORROBORATION ONLY — NOT DETERMINISTIC EVIDENCE"
+	case evidence.StateInconclusive:
+		return "INCONCLUSIVE — NOT CONFIRMED"
+	default:
+		return "LOWER-CONFIDENCE FINDING"
+	}
+}
+
+func formatFindingSummaryNote(label string, finding evidence.Finding) string {
+	line := finding.EndLine
+	if line < 1 {
+		line = finding.StartLine
+	}
+	body := finding.RenderInlineBody()
+	if finding.State == evidence.StateStaticallySupported {
+		body = "**[DETERMINISTIC EVIDENCE]** " + body
+	}
+	return fmt.Sprintf("- **%s:%d** — **[%s]** %s",
+		filepath.ToSlash(finding.Path), line, label, body)
+}
+
+func appendSummarySection(summary, heading string, notes []string) string {
+	if len(notes) == 0 {
+		return summary
+	}
+	if strings.TrimSpace(summary) != "" {
+		summary = strings.TrimRight(summary, "\r\n") + "\n\n"
+	}
+	return summary + heading + "\n" + strings.Join(notes, "\n")
 }
 
 func (r *Registry) registerWriteTools(p Params) {

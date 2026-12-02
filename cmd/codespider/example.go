@@ -13,12 +13,16 @@ import (
 	"github.com/Eresus-Security-OSS/CodeSpider/internal/codeintel"
 )
 
-//go:embed examplepr/base examplepr/head examplepr/change.diff
+//go:embed examplepr/base examplepr/head
 var examplePR embed.FS
+
+//go:embed examplepr/change.diff
+var exampleDiff string
 
 func runExampleCLI(args []string, out, stderr io.Writer) int {
 	fs := flag.NewFlagSet("example", flag.ContinueOnError)
 	fs.SetOutput(stderr)
+	showDiff := fs.Bool("diff", false, "Print the example's unified diff before the findings")
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return 0
@@ -26,17 +30,17 @@ func runExampleCLI(args []string, out, stderr io.Writer) int {
 		return 2
 	}
 	if fs.NArg() != 0 {
-		fmt.Fprintln(stderr, "usage: codespider example")
+		fmt.Fprintln(stderr, "usage: codespider example [-diff]")
 		return 2
 	}
-	if err := reviewExample(out); err != nil {
+	if err := reviewExample(out, *showDiff); err != nil {
 		fmt.Fprintf(stderr, "example: %v\n", err)
 		return 1
 	}
 	return 0
 }
 
-func reviewExample(out io.Writer) error {
+func reviewExample(out io.Writer, showDiff bool) error {
 	dir, err := os.MkdirTemp("", "codespider-example-")
 	if err != nil {
 		return err
@@ -54,13 +58,14 @@ func reviewExample(out io.Writer) error {
 	if err != nil {
 		return err
 	}
-	diff, err := examplePR.ReadFile("examplepr/change.diff")
-	if err != nil {
-		return err
+	if showDiff {
+		fmt.Fprintln(out, "Example patch (- old line, + new line):")
+		fmt.Fprintln(out, exampleDiff)
 	}
 	findings := analysis.AnalyzeContracts(base, head, head.CommitSHA)
-	fmt.Fprintln(out, "Example PR #1: change the exported Total API (offline Go contract analysis)")
-	fmt.Fprintf(out, "\n%s\nFindings (%d):\n", diff, len(findings))
+	fmt.Fprintln(out, "Example PR #1: a new required argument for Total")
+	fmt.Fprintln(out, "Callers that pass only cents no longer compile.")
+	fmt.Fprintf(out, "\nFindings (%d):\n", len(findings))
 	for _, finding := range findings {
 		fmt.Fprintf(out, "  %s:%d [%s · %s] %s\n    %s\n", finding.Path, finding.StartLine, finding.RuleID, finding.State, finding.Title, finding.Body)
 	}

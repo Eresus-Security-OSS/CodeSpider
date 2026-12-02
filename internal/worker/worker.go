@@ -20,6 +20,7 @@ import (
 	"github.com/Eresus-Security-OSS/CodeSpider/internal/metrics"
 	"github.com/Eresus-Security-OSS/CodeSpider/internal/opsintel"
 	"github.com/Eresus-Security-OSS/CodeSpider/internal/orggraph"
+	"github.com/Eresus-Security-OSS/CodeSpider/internal/pilot"
 	"github.com/Eresus-Security-OSS/CodeSpider/internal/policy"
 	"github.com/Eresus-Security-OSS/CodeSpider/internal/provider"
 	"github.com/Eresus-Security-OSS/CodeSpider/internal/repoconfig"
@@ -80,9 +81,11 @@ type Pool struct {
 	memory                  *memory.Store
 	orgGraph                *orggraph.Graph
 	opsIntel                *opsintel.Correlator
+	pilot                   *pilot.Store
 	logger                  *slog.Logger
 
 	mu        sync.Mutex
+	historyMu sync.Mutex
 	nextJobID uint64
 	active    map[string]activeJob
 	wg        sync.WaitGroup
@@ -118,6 +121,7 @@ type Config struct {
 	Memory                    *memory.Store
 	OrgGraph                  *orggraph.Graph
 	OpsIntel                  *opsintel.Correlator
+	Pilot                     *pilot.Store
 	Logger                    *slog.Logger
 }
 
@@ -169,6 +173,7 @@ func NewPool(cfg Config) *Pool {
 		memory:                  cfg.Memory,
 		orgGraph:                cfg.OrgGraph,
 		opsIntel:                cfg.OpsIntel,
+		pilot:                   cfg.Pilot,
 		logger:                  cfg.Logger,
 		active:                  make(map[string]activeJob),
 	}
@@ -250,7 +255,16 @@ func (p *Pool) ReconcileOnce(ctx context.Context, repos []string) int {
 			continue
 		}
 		for _, pr := range prs {
+			prKey := store.PRKey(target.owner, target.repo, pr.Number)
+			trigger := gitea.ReviewTrigger{
+				Kind:     "pr_review",
+				Owner:    target.owner,
+				Repo:     target.repo,
+				PRNumber: pr.Number,
+				HeadSHA:  pr.Head.SHA,
+			}
 			if p.skipDrafts && gitea.IsDraftPR(pr) {
+				p.recordReviewOutcome(trigger, reviewStatusSkipped, reviewStageFilter, reviewReasonDraft)
 				continue
 			}
 			prAuthor := pr.User.Username
@@ -258,35 +272,40 @@ func (p *Pool) ReconcileOnce(ctx context.Context, repos []string) int {
 				prAuthor = pr.User.Login
 			}
 			if p.authorName != "" && strings.EqualFold(prAuthor, p.authorName) {
+				p.recordReviewOutcome(trigger, reviewStatusSkipped, reviewStageFilter, reviewReasonOwnPR)
 				continue
 			}
 			if p.ignoreBots && gitea.IsBotUser(pr.User) {
+				p.recordReviewOutcome(trigger, reviewStatusSkipped, reviewStageFilter, reviewReasonBot)
 				continue
 			}
-			prKey := store.PRKey(target.owner, target.repo, pr.Number)
-			if p.IsActive(prKey) || p.store.IsPaused(prKey) || p.store.IsAlreadyReviewed(prKey, pr.Head.SHA) {
+			if p.IsActive(prKey) {
+				p.recordReviewOutcome(trigger, reviewStatusSkipped, reviewStageReconcile, reviewReasonAlreadyRunning)
+				continue
+			}
+			if p.store != nil && p.store.IsPaused(prKey) {
+				p.recordReviewOutcome(trigger, reviewStatusSkipped, reviewStageReconcile, reviewReasonPaused)
+				continue
+			}
+			if p.store != nil && p.store.IsAlreadyReviewed(prKey, pr.Head.SHA) {
+				p.recordReviewOutcome(trigger, reviewStatusSkipped, reviewStageReconcile, reviewReasonAlreadyReviewed)
+				continue
+			}
+			if p.pilot.HasCommit(target.owner+"/"+target.repo, prKey, pr.Head.SHA) {
 				continue
 			}
 			cloneURL := pr.Base.Repo.CloneURL
 			if cloneURL == "" {
 				cloneURL = target.cloneURL
 			}
-			isFork := isForkPR(p.forge, pr, pr.Base.Repo)
-			err := p.Enqueue(gitea.ReviewTrigger{
-				Kind:          "pr_review",
-				IsFork:        isFork,
-				Owner:         target.owner,
-				Repo:          target.repo,
-				CloneURL:      cloneURL,
-				PRNumber:      pr.Number,
-				PRTitle:       pr.Title,
-				PRBody:        pr.Body,
-				BaseRef:       pr.Base.Ref,
-				HeadRef:       pr.Head.Ref,
-				HeadSHA:       pr.Head.SHA,
-				HeadRemoteRef: githubPullRef(p.forge, pr.Number),
-			})
-			if err != nil {
+			trigger.IsFork = isForkPR(p.forge, pr, pr.Base.Repo)
+			trigger.CloneURL = cloneURL
+			trigger.PRTitle = pr.Title
+			trigger.PRBody = pr.Body
+			trigger.BaseRef = pr.Base.Ref
+			trigger.HeadRef = pr.Head.Ref
+			trigger.HeadRemoteRef = githubPullRef(p.forge, pr.Number)
+			if err := p.Enqueue(trigger); err != nil {
 				p.logger.Warn("reconciler failed to enqueue PR", "pr", prKey, "err", err)
 				break
 			}
@@ -366,6 +385,18 @@ func (p *Pool) Wait() {
 
 // Enqueue submits a trigger to the worker queue without blocking indefinitely.
 func (p *Pool) Enqueue(t gitea.ReviewTrigger) error {
+	if isAutomaticReview(t) {
+		p.historyMu.Lock()
+		defer p.historyMu.Unlock()
+		select {
+		case p.queue <- t:
+			p.appendReviewOutcome(t, reviewStatusQueued, reviewStageEnqueue, reviewReasonQueued)
+			return nil
+		default:
+			p.appendReviewOutcome(t, reviewStatusFailed, reviewStageEnqueue, reviewReasonQueueFull)
+			return errors.New("worker queue is full")
+		}
+	}
 	select {
 	case p.queue <- t:
 		return nil
@@ -424,6 +455,19 @@ func (p *Pool) runJob(parentCtx context.Context, workerID int, t gitea.ReviewTri
 	startedAt := time.Now()
 	prKey := store.PRKey(t.Owner, t.Repo, t.PRNumber)
 	out := DryRunResult{PRKey: prKey}
+	historyStarted := p.recordReviewOutcome(t, reviewStatusStarted, reviewStageReview, reviewReasonStarted)
+
+	if isAutomaticReview(t) && p.skipDrafts && gitea.IsDraftPR(gitea.PullRequest{Title: t.PRTitle}) {
+		p.recordReviewOutcome(t, reviewStatusSkipped, reviewStageFilter, reviewReasonDraft)
+		p.metrics.RecordRun(t.Kind, reviewStatusSkipped, 0, 0, 0, time.Since(startedAt))
+		return out, nil
+	}
+	if handled, err := p.routeSilentPilot(parentCtx, t); handled {
+		if err != nil {
+			p.logger.Warn("silent pilot review failed", "pr", prKey)
+		}
+		return out, err
+	}
 
 	// Fast-path for /help command without cloning or calling the LLM.
 	if t.Command == "help" {
@@ -435,7 +479,7 @@ func (p *Pool) runJob(parentCtx context.Context, workerID int, t gitea.ReviewTri
 		out.Verdict = "COMMENT"
 		if !t.DryRun && p.forge != nil {
 			if err := p.forge.PostComment(parentCtx, t.Owner, t.Repo, t.PRNumber, helpText); err != nil {
-				p.finishWithError(prKey, t, startedAt, 0, 0, 0, err)
+				p.finishReviewWithError(parentCtx, prKey, t, startedAt, 0, 0, 0, err, reviewStagePublication, reviewReasonPublicationFailed)
 				return out, err
 			}
 			dur := time.Since(startedAt)
@@ -460,7 +504,8 @@ func (p *Pool) runJob(parentCtx context.Context, workerID int, t gitea.ReviewTri
 	// /pause suppresses automatic reviews; explicit /review and /redteam still run.
 	if !t.DryRun && t.Kind == "pr_review" && t.Command == "" && p.store != nil && p.store.IsPaused(prKey) {
 		p.logger.Info("skipping automatic review: PR is paused", "pr", prKey)
-		p.metrics.RecordRun(t.Kind, "skipped", 0, 0, 0, time.Since(startedAt))
+		p.recordReviewOutcome(t, reviewStatusSkipped, reviewStageGate, reviewReasonPaused)
+		p.metrics.RecordRun(t.Kind, reviewStatusSkipped, 0, 0, 0, time.Since(startedAt))
 		return out, nil
 	}
 
@@ -477,13 +522,16 @@ func (p *Pool) runJob(parentCtx context.Context, workerID int, t gitea.ReviewTri
 
 	// Hydrate PR metadata if missing (e.g. from an issue_comment webhook or CLI).
 	var prAuthor string
+	prIsDraft := false
 	if t.HeadSHA == "" || t.CloneURL == "" || t.PRTitle == "" {
 		if p.forge != nil {
 			pr, err := p.forge.GetPullRequest(parentCtx, t.Owner, t.Repo, t.PRNumber)
 			if err != nil {
 				p.logger.Error("failed to hydrate PR", "pr", prKey, "err", err)
+				p.finishReviewWithError(parentCtx, prKey, t, startedAt, 0, 0, 0, err, reviewStageHydrate, reviewReasonMetadataUnavailable)
 				return out, err
 			}
+			prIsDraft = gitea.IsDraftPR(pr)
 			if t.HeadSHA == "" {
 				t.HeadSHA = pr.Head.SHA
 			}
@@ -514,7 +562,14 @@ func (p *Pool) runJob(parentCtx context.Context, workerID int, t gitea.ReviewTri
 			t.HeadRemoteRef = githubPullRef(p.forge, t.PRNumber)
 		}
 	}
-
+	if !historyStarted {
+		historyStarted = p.recordReviewOutcome(t, reviewStatusStarted, reviewStageReview, reviewReasonStarted)
+	}
+	if isAutomaticReview(t) && p.skipDrafts && prIsDraft {
+		p.recordReviewOutcome(t, reviewStatusSkipped, reviewStageFilter, reviewReasonDraft)
+		p.metrics.RecordRun(t.Kind, reviewStatusSkipped, 0, 0, 0, time.Since(startedAt))
+		return out, nil
+	}
 	isCollaborator := false
 	if !t.IsFork && t.CommentBy != "" && p.forge != nil {
 		if ok, err := p.forge.IsCollaborator(parentCtx, t.Owner, t.Repo, t.CommentBy); err == nil {
@@ -551,20 +606,26 @@ func (p *Pool) runJob(parentCtx context.Context, workerID int, t gitea.ReviewTri
 
 	if !t.DryRun && t.Kind == "pr_review" && t.Command != "force_review" && t.Command != "redteam" && p.store != nil && p.store.IsAlreadyReviewed(prKey, t.HeadSHA) {
 		p.logger.Info("skipping already reviewed commit", "pr", prKey, "sha", t.HeadSHA)
+		p.recordReviewOutcome(t, reviewStatusSkipped, reviewStageGate, reviewReasonAlreadyReviewed)
 		return out, nil
 	}
 
 	// Cancel any in-flight run for the same PR so newer commits supersede older ones.
-	jobCtx, cancel := context.WithTimeout(parentCtx, p.jobTimeout)
+	runCtx, cancelRun := context.WithCancelCause(parentCtx)
+	jobCtx, timeoutCancel := context.WithTimeoutCause(runCtx, p.jobTimeout, errReviewTimeout)
 	var jobID uint64
 	if !t.DryRun {
-		jobID = p.registerActive(prKey, cancel)
+		jobID = p.registerActive(prKey, func() { cancelRun(errReviewSuperseded) })
 		defer func() {
-			cancel()
+			timeoutCancel()
+			cancelRun(context.Canceled)
 			p.clearActive(prKey, jobID)
 		}()
 	} else {
-		defer cancel()
+		defer func() {
+			timeoutCancel()
+			cancelRun(context.Canceled)
+		}()
 	}
 
 	p.logger.Info("starting agent run", "worker_id", workerID, "pr", prKey, "kind", t.Kind, "command", t.Command, "dry_run", t.DryRun, "sha", t.HeadSHA)
@@ -576,14 +637,14 @@ func (p *Pool) runJob(parentCtx context.Context, workerID int, t gitea.ReviewTri
 			_ = p.forge.AddIssueReaction(jobCtx, t.Owner, t.Repo, t.PRNumber, "eyes")
 		}
 		if t.Kind == "pr_review" {
-			_ = p.forge.SetCommitStatus(jobCtx, t.Owner, t.Repo, t.HeadSHA, "pending", "CodeSpider review in progress")
+			p.setReviewCommitStatus(jobCtx, t, "pending", "CodeSpider review in progress")
 		}
 	}
 
 	diff, err := p.forge.GetPullRequestDiff(jobCtx, t.Owner, t.Repo, t.PRNumber)
 	if err != nil {
 		if !t.DryRun {
-			p.finishWithError(prKey, t, startedAt, 0, 0, 0, fmt.Errorf("fetch diff: %w", err))
+			p.finishReviewWithError(jobCtx, prKey, t, startedAt, 0, 0, 0, fmt.Errorf("fetch diff: %w", err), reviewStageFetch, reviewReasonDiffUnavailable)
 		}
 		return out, fmt.Errorf("fetch diff: %w", err)
 	}
@@ -632,19 +693,21 @@ func (p *Pool) runJob(parentCtx context.Context, workerID int, t gitea.ReviewTri
 	}
 	if !t.DryRun && t.Kind == "pr_review" && t.Command != "force_review" && t.Command != "redteam" && !repoCfg.Enabled {
 		p.logger.Info("skipping PR review per .codespider.yaml", "pr", prKey)
+		p.recordReviewOutcome(t, reviewStatusSkipped, reviewStageFilter, reviewReasonRepoDisabled)
 		if p.forge != nil {
-			_ = p.forge.SetCommitStatus(jobCtx, t.Owner, t.Repo, t.HeadSHA, "success", "CodeSpider skipped by repository config")
+			p.setReviewCommitStatus(jobCtx, t, "success", "CodeSpider skipped by repository config")
 		}
-		p.metrics.RecordRun(t.Kind, "skipped", 0, 0, 0, time.Since(startedAt))
+		p.metrics.RecordRun(t.Kind, reviewStatusSkipped, 0, 0, 0, time.Since(startedAt))
 		return out, nil
 	}
 	if !t.DryRun && t.Kind == "pr_review" && t.Command != "force_review" && t.Command != "redteam" {
 		if reason := repoCfg.SkipReason(t.BaseRef, t.PRTitle); reason != "" {
 			p.logger.Info("skipping automatic PR review per .codespider.yaml", "pr", prKey, "reason", reason)
+			p.recordReviewOutcome(t, reviewStatusSkipped, reviewStageFilter, reviewReasonRepoSkipRule)
 			if p.forge != nil {
-				_ = p.forge.SetCommitStatus(jobCtx, t.Owner, t.Repo, t.HeadSHA, "success", "CodeSpider skipped: "+reason)
+				p.setReviewCommitStatus(jobCtx, t, "success", "CodeSpider skipped by repository config")
 			}
-			p.metrics.RecordRun(t.Kind, "skipped", 0, 0, 0, time.Since(startedAt))
+			p.metrics.RecordRun(t.Kind, reviewStatusSkipped, 0, 0, 0, time.Since(startedAt))
 			return out, nil
 		}
 	}
@@ -656,10 +719,11 @@ func (p *Pool) runJob(parentCtx context.Context, workerID int, t gitea.ReviewTri
 		}
 		if !t.DryRun && t.Kind == "pr_review" && strings.TrimSpace(diff) == "" {
 			p.logger.Info("skipping PR review; all changed files matched ignore_paths", "pr", prKey)
+			p.recordReviewOutcome(t, reviewStatusSkipped, reviewStageFilter, reviewReasonIgnoredPathsOnly)
 			if p.forge != nil {
-				_ = p.forge.SetCommitStatus(jobCtx, t.Owner, t.Repo, t.HeadSHA, "success", "CodeSpider skipped (only ignored paths changed)")
+				p.setReviewCommitStatus(jobCtx, t, "success", "CodeSpider skipped (only ignored paths changed)")
 			}
-			p.metrics.RecordRun(t.Kind, "skipped", 0, 0, 0, time.Since(startedAt))
+			p.metrics.RecordRun(t.Kind, reviewStatusSkipped, 0, 0, 0, time.Since(startedAt))
 			return out, nil
 		}
 	}
@@ -770,13 +834,14 @@ func (p *Pool) runJob(parentCtx context.Context, workerID int, t gitea.ReviewTri
 		out.Stages = stages
 		out.DurationMs = time.Since(startedAt).Milliseconds()
 		if p.forge != nil && policy.CheckSideEffectAllowed(policy.EffectSetCommitStatus, perms) == nil {
-			_ = p.forge.SetCommitStatus(jobCtx, t.Owner, t.Repo, t.HeadSHA, "success", "CodeSpider: equivalent/docs-only check passed")
+			p.setReviewCommitStatus(jobCtx, t, "success", "CodeSpider: equivalent/docs-only check passed")
 		}
 		p.metrics.RecordRun(t.Kind, "success", 0, 0, 0, time.Since(startedAt))
-		if p.store != nil {
+		if p.store != nil && validReviewHistoryMetadata(t) {
 			_ = p.store.RecordRun(store.RunRecord{
 				PRKey: prKey, Kind: t.Kind, HeadSHA: t.HeadSHA, Model: out.Model, Verdict: out.Verdict,
-				Stages: stageNames(stages), DurationMs: out.DurationMs, Status: "success", FinishedAt: time.Now().UTC(),
+				Stages: stageNames(stages), DurationMs: out.DurationMs, Status: reviewStatusSuccess, Stage: reviewStageComplete,
+				Reason: reviewReasonCompleted, FinishedAt: time.Now().UTC(),
 			})
 		}
 		return out, nil
@@ -848,6 +913,7 @@ func (p *Pool) runJob(parentCtx context.Context, workerID int, t gitea.ReviewTri
 	// Pre-agent SHA race check.
 	if err := p.verifyHeadUnchanged(jobCtx, t); err != nil {
 		p.logger.Warn("aborting stale review; remote PR head moved", "pr", prKey, "err", err)
+		p.finishReviewWithError(jobCtx, prKey, t, startedAt, 0, 0, 0, err, reviewStageVerify, reviewReasonHeadChanged)
 		return out, err
 	}
 
@@ -855,7 +921,11 @@ func (p *Pool) runJob(parentCtx context.Context, workerID int, t gitea.ReviewTri
 	res, err := p.agent.Run(jobCtx, t, reg)
 	if err != nil {
 		if !t.DryRun {
-			p.finishWithError(prKey, t, startedAt, res.StepsUsed, res.TokensUsed, res.InlineComments, err)
+			stage, reason := reviewStageAgent, reviewReasonReviewFailed
+			if errors.Is(err, agent.ErrReviewPublication) {
+				stage, reason = reviewStagePublication, reviewReasonPublicationFailed
+			}
+			p.finishReviewWithError(jobCtx, prKey, t, startedAt, res.StepsUsed, res.TokensUsed, res.InlineComments, err, stage, reason)
 		}
 		return out, err
 	}
@@ -865,41 +935,34 @@ func (p *Pool) runJob(parentCtx context.Context, workerID int, t gitea.ReviewTri
 	if err := p.verifyHeadUnchanged(jobCtx, t); err != nil {
 		p.logger.Warn("aborting post-agent publication; remote PR head moved", "pr", prKey, "err", err)
 		if !t.DryRun {
-			p.finishWithError(prKey, t, startedAt, res.StepsUsed, res.TokensUsed, res.InlineComments, context.Canceled)
+			p.finishReviewWithError(jobCtx, prKey, t, startedAt, res.StepsUsed, res.TokensUsed, res.InlineComments, err, reviewStageVerify, reviewReasonHeadChanged)
 		}
 		return out, err
 	}
 
 	// If the agent never called submit_review on a PR review with deterministic findings, consolidate & flush them now.
 	if !res.Submitted && t.Kind == "pr_review" && len(detFindings) > 0 {
-		reg.ConsolidateFindings(detFindings, repoCfg.MinSeverity)
-		if reg.State.CommentCount() > 0 {
-			verdict := "COMMENT"
-			if reg.State.HasCritical() {
-				verdict = "REQUEST_CHANGES"
-			}
-			summary := strings.TrimSpace(res.FinalText)
-			if summary == "" {
-				summary = detReport.Brief
-			}
-			reg.State.StageSummary(summary, verdict)
-			if flushErr := reg.FlushReview(jobCtx); flushErr != nil {
-				if !t.DryRun {
-					p.finishWithError(prKey, t, startedAt, res.StepsUsed, res.TokensUsed, res.InlineComments, flushErr)
-				}
-				return out, flushErr
-			}
-			res.Submitted = true
-			res.InlineComments = reg.State.CommentCount()
-			res.HasCritical = reg.State.HasCritical()
-			res.Summary, res.Verdict = reg.State.FinalSummaryAndVerdict()
+		summary := strings.TrimSpace(res.FinalText)
+		if summary == "" {
+			summary = detReport.Brief
 		}
+		reg.State.StageSummary(summary, "COMMENT")
+		if flushErr := reg.FlushReview(jobCtx); flushErr != nil {
+			if !t.DryRun {
+				p.finishReviewWithError(jobCtx, prKey, t, startedAt, res.StepsUsed, res.TokensUsed, res.InlineComments, flushErr, reviewStagePublication, reviewReasonPublicationFailed)
+			}
+			return out, flushErr
+		}
+		res.Submitted = true
+		res.InlineComments = len(reg.State.SnapshotComments())
+		res.HasCritical = reg.State.HasCritical()
+		res.Summary, res.Verdict = reg.State.FinalSummaryAndVerdict()
 	}
 
 	// Fallback: if the agent returned text without calling submit_review/reply_comment, post it.
 	if !t.DryRun && !res.Submitted && res.FinalText != "" && p.forge != nil && policy.CheckSideEffectAllowed(policy.EffectPostComment, perms) == nil {
 		if postErr := p.forge.PostComment(jobCtx, t.Owner, t.Repo, t.PRNumber, res.FinalText); postErr != nil {
-			p.finishWithError(prKey, t, startedAt, res.StepsUsed, res.TokensUsed, res.InlineComments, postErr)
+			p.finishReviewWithError(jobCtx, prKey, t, startedAt, res.StepsUsed, res.TokensUsed, res.InlineComments, postErr, reviewStagePublication, reviewReasonPublicationFailed)
 			return out, postErr
 		}
 	}
@@ -924,12 +987,12 @@ func (p *Pool) runJob(parentCtx context.Context, workerID int, t gitea.ReviewTri
 		p.runPostReviewAutomations(jobCtx, t, perms, repoCfg, diff, wtDir, prAuthor, res, secretFindings)
 
 		if t.Kind == "pr_review" && p.forge != nil && policy.CheckSideEffectAllowed(policy.EffectSetCommitStatus, perms) == nil {
-			_ = p.forge.SetCommitStatus(jobCtx, t.Owner, t.Repo, t.HeadSHA, "success",
+			p.setReviewCommitStatus(jobCtx, t, "success",
 				fmt.Sprintf("CodeSpider completed (%d inline comments)", res.InlineComments))
 		}
 
 		p.metrics.RecordRun(t.Kind, "success", res.StepsUsed, res.TokensUsed, res.InlineComments, dur)
-		if p.store != nil {
+		if p.store != nil && (!isAutomaticReview(t) || validReviewHistoryMetadata(t)) {
 			_ = p.store.RecordRun(store.RunRecord{
 				PRKey:          prKey,
 				Kind:           t.Kind,
@@ -942,7 +1005,9 @@ func (p *Pool) runJob(parentCtx context.Context, workerID int, t gitea.ReviewTri
 				Findings:       out.Findings,
 				Stages:         stageNames(stages),
 				DurationMs:     dur.Milliseconds(),
-				Status:         "success",
+				Status:         reviewStatusSuccess,
+				Stage:          reviewStageComplete,
+				Reason:         reviewReasonCompleted,
 				FinishedAt:     time.Now().UTC(),
 			})
 		}
@@ -980,17 +1045,30 @@ func (p *Pool) buildHelpMessage() string {
 }
 
 func (p *Pool) finishWithError(prKey string, t gitea.ReviewTrigger, startedAt time.Time, steps, tokens, comments int, err error) {
-	status := "failed"
-	if errors.Is(err, context.Canceled) {
-		status = "canceled"
-	} else if t.Kind == "pr_review" && p.forge != nil {
-		_ = p.forge.SetCommitStatus(context.Background(), t.Owner, t.Repo, t.HeadSHA, "error", "CodeSpider review failed")
+	p.finishReviewWithError(context.Background(), prKey, t, startedAt, steps, tokens, comments, err, reviewStageAgent, reviewReasonReviewFailed)
+}
+
+func (p *Pool) finishReviewWithError(ctx context.Context, prKey string, t gitea.ReviewTrigger, startedAt time.Time, steps, tokens, comments int, err error, stage, reason string) {
+	status := reviewStatusFailed
+	cause := context.Cause(ctx)
+	switch {
+	case errors.Is(err, ErrStaleHeadSHA):
+		status, stage, reason = reviewStatusStale, reviewStageVerify, reviewReasonHeadChanged
+	case errors.Is(cause, errReviewSuperseded):
+		status, stage, reason = reviewStatusSuperseded, reviewStageReview, reviewReasonSuperseded
+	case errors.Is(cause, errReviewTimeout) || errors.Is(cause, context.DeadlineExceeded) || errors.Is(err, context.DeadlineExceeded):
+		status, stage, reason = reviewStatusTimeout, reviewStageReview, reviewReasonTimeout
+	case errors.Is(cause, context.Canceled) || errors.Is(err, context.Canceled):
+		status, stage, reason = reviewStatusCanceled, reviewStageReview, reviewReasonCanceled
+	}
+	if (status == reviewStatusFailed || status == reviewStatusTimeout) && t.Kind == "pr_review" && p.forge != nil {
+		p.setReviewCommitStatus(context.Background(), t, "error", "CodeSpider review failed")
 	}
 
 	dur := time.Since(startedAt)
 	p.metrics.RecordRun(t.Kind, status, steps, tokens, comments, dur)
 	p.logger.Error("agent run failed", "pr", prKey, "status", status, "err", err)
-	if p.store != nil {
+	if p.store != nil && (!isAutomaticReview(t) || validReviewHistoryMetadata(t)) {
 		_ = p.store.RecordRun(store.RunRecord{
 			PRKey:          prKey,
 			Kind:           t.Kind,
@@ -1000,7 +1078,8 @@ func (p *Pool) finishWithError(prKey string, t gitea.ReviewTrigger, startedAt ti
 			InlineComments: comments,
 			DurationMs:     dur.Milliseconds(),
 			Status:         status,
-			Error:          err.Error(),
+			Stage:          stage,
+			Reason:         reason,
 			FinishedAt:     time.Now().UTC(),
 		})
 	}

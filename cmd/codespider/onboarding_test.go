@@ -61,9 +61,17 @@ func TestExampleReportsActualGoContractFinding(t *testing.T) {
 	if code := runExampleCLI(nil, &out, &out); code != 0 {
 		t.Fatalf("exit=%d output=%s", code, out.String())
 	}
-	for _, want := range []string{"+func Total(cents int, quantity int)", "invoice.go:4 [CS-API-002", "statically_supported"} {
+	for _, want := range []string{"Callers that pass only cents no longer compile.", "invoice.go:4 [CS-API-002", "statically_supported"} {
 		if !strings.Contains(out.String(), want) {
 			t.Fatalf("missing %q in %s", want, out.String())
 		}
+	}
+	if strings.Contains(out.String(), "diff --git") {
+		t.Fatalf("raw diff unexpectedly printed by default: %s", out.String())
+	}
+	out.Reset()
+	if code := runExampleCLI([]string{"-diff"}, &out, &out); code != 0 ||
+		!strings.Contains(out.String(), "+func Total(cents int, quantity int)") {
+		t.Fatalf("expected example patch, exit=%d output=%s", code, out.String())
 	}
 }

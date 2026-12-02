@@ -139,12 +139,12 @@ func TestAnnotateDiffMinSeverityAndListFiles(t *testing.T) {
 		t.Fatalf("expected info comment to be skipped, err=%v out=%s count=%d", err, skipOut, reg.State.CommentCount())
 	}
 
-	// Critical comment should be staged and duplicated call skipped
+	// A model's critical label does not by itself make the finding evidence-backed.
 	if _, err := reg.Execute(ctx, "add_inline_comment", `{"path":"app.go","line":11,"severity":"critical","body":"bug"}`); err != nil {
 		t.Fatal(err)
 	}
 	dupOut, err := reg.Execute(ctx, "add_inline_comment", `{"path":"app.go","line":11,"severity":"critical","body":"bug"}`)
-	if err != nil || !strings.Contains(dupOut, "duplicate") || reg.State.CommentCount() != 1 || !reg.State.HasCritical() {
+	if err != nil || !strings.Contains(dupOut, "duplicate") || reg.State.CommentCount() != 1 || reg.State.HasCritical() {
 		t.Fatalf("unexpected dedup/critical state: out=%s count=%d critical=%v", dupOut, reg.State.CommentCount(), reg.State.HasCritical())
 	}
 

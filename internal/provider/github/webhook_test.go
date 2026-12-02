@@ -58,12 +58,21 @@ func TestGitHubWebhookMentionCommentAndSignature(t *testing.T) {
 
 func TestGitHubWebhookSkipsDraftAndRejectsOversize(t *testing.T) {
 	const secret = "webhook-key"
-	h := &WebhookHandler{Secret: secret, SkipDrafts: true}
-	draft := []byte(`{"action":"opened","number":1,"repository":{"full_name":"acme/app"},"pull_request":{"number":1,"draft":true}}`)
+	skipped := false
+	h := &WebhookHandler{Secret: secret, SkipDrafts: true, OnSkipped: func(owner, repo string, number int64, sha, reason string) {
+		if owner != "acme" || repo != "app" || number != 1 || sha != "head" || reason != "draft" {
+			t.Fatalf("unexpected skipped PR: %s/%s#%d %s %s", owner, repo, number, sha, reason)
+		}
+		skipped = true
+	}}
+	draft := []byte(`{"action":"opened","number":1,"repository":{"full_name":"acme/app"},"pull_request":{"number":1,"draft":true,"head":{"sha":"head"}}}`)
 	draftRec := httptest.NewRecorder()
 	h.ServeHTTP(draftRec, signedGitHubRequest(secret, "pull_request", draft))
 	if draftRec.Code != http.StatusOK {
 		t.Fatalf("draft status=%d", draftRec.Code)
+	}
+	if !skipped {
+		t.Fatal("signed draft was not reported")
 	}
 	large := []byte(`{"action":"opened","padding":"` + strings.Repeat("x", maxWebhookBody) + `"}`)
 	largeRec := httptest.NewRecorder()

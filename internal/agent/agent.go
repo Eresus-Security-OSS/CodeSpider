@@ -4,6 +4,7 @@ package agent
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"strings"
@@ -16,6 +17,9 @@ import (
 	"github.com/Eresus-Security-OSS/CodeSpider/internal/skills"
 	"github.com/Eresus-Security-OSS/CodeSpider/internal/tools"
 )
+
+// ErrReviewPublication identifies a failure flushing a staged review to the forge.
+var ErrReviewPublication = errors.New("review publication failed")
 
 // Options controls agent execution budgets, model routing, and active skills.
 type Options struct {
@@ -204,7 +208,7 @@ func (r *Runner) Run(ctx context.Context, trigger gitea.ReviewTrigger, reg *tool
 		}
 		summary := strings.TrimSpace(res.FinalText)
 		if summary == "" {
-			summary = "Automated review completed (execution budget reached; submitting staged inline findings)."
+			summary = "Automated review completed (execution budget reached; submitting staged findings)."
 		}
 		payload, _ := json.Marshal(map[string]string{
 			"verdict": verdict,
@@ -223,7 +227,7 @@ func (r *Runner) Run(ctx context.Context, trigger gitea.ReviewTrigger, reg *tool
 
 	if ctx.Err() == nil && reg.State.IsSubmitted() {
 		if flushErr := reg.FlushReview(ctx); flushErr != nil {
-			return res, fmt.Errorf("flush review: %w", flushErr)
+			return res, fmt.Errorf("%w: %w", ErrReviewPublication, flushErr)
 		}
 	}
 

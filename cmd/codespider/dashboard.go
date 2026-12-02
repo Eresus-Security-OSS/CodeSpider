@@ -78,6 +78,8 @@ const dashboardHTML = `<!doctype html>
   th, td { padding: 9px 12px; text-align: left; border-bottom: 1px solid var(--border); vertical-align: top; }
   th { color: var(--muted); font-weight: 500; font-size: 0.76rem; text-transform: uppercase; }
   tr:last-child td { border-bottom: none; }
+  .review-results { overflow-x: auto; }
+  .review-results td { overflow-wrap: anywhere; }
   .badge { display: inline-block; padding: 2px 8px; border-radius: 999px; font-size: 0.74rem; font-weight: 600; }
   .badge.success { background: rgba(63,185,80,0.16); color: var(--accent); }
   .badge.failed { background: rgba(248,81,73,0.16); color: var(--err); }
@@ -135,6 +137,7 @@ const dashboardHTML = `<!doctype html>
     <button class="tab-btn" role="tab" aria-selected="false" data-tab="memory">Policy &amp; Memory</button>
     <button class="tab-btn" role="tab" aria-selected="false" data-tab="benchmarks">Benchmarks</button>
     <button class="tab-btn" role="tab" aria-selected="false" data-tab="replay">Shadow Replay</button>
+    <button class="tab-btn" role="tab" aria-selected="false" data-tab="pilot">Silent Pilot</button>
     <button class="tab-btn" role="tab" aria-selected="false" data-tab="audit">Audit Log</button>
   </nav>
 
@@ -158,17 +161,23 @@ const dashboardHTML = `<!doctype html>
       <div class="panel-head">
         <h2>Review History &amp; Evidence Explorer</h2>
         <div class="toolbar" style="margin-bottom:0">
-          <input id="rev-repo-filter" placeholder="Filter repo (e.g. acme/api)" />
-          <select id="rev-status-filter">
+          <input id="rev-repo-filter" aria-label="Filter repository" placeholder="Filter repo (e.g. acme/api)" />
+          <select id="rev-status-filter" aria-label="Filter review status">
             <option value="">All statuses</option>
+            <option value="queued">queued</option>
+            <option value="started">started</option>
+            <option value="skipped">skipped</option>
             <option value="success">success</option>
             <option value="failed">failed</option>
             <option value="canceled">canceled</option>
+            <option value="stale">stale</option>
+            <option value="superseded">superseded</option>
+            <option value="timeout">timeout</option>
           </select>
           <button class="secondary" id="rev-refresh">Load</button>
         </div>
       </div>
-      <div id="reviews-container"></div>
+      <div id="reviews-container" class="review-results" tabindex="0" role="region" aria-label="Review history results"></div>
     </div>
   </section>
 
@@ -217,6 +226,23 @@ const dashboardHTML = `<!doctype html>
           <button type="submit" class="primary">Run Shadow Replay</button>
         </form>
         <pre class="out" id="dr-output">Enter a repo and PR number to simulate a review without posting to Gitea.</pre>
+      </div>
+    </div>
+  </section>
+
+  <section id="tab-pilot" class="tab-panel" role="tabpanel">
+    <div class="panel">
+      <div class="panel-head"><h2>Silent Pilot</h2></div>
+      <div class="panel-body">
+        <p>Collect seven days of static review results for one repository. Automatic pilot reviews do not post comments or statuses, or use a model. This does not change manual commands or reviews already in progress.</p>
+        <form class="row" id="pilot-form">
+          <label for="pilot-repo">Repository</label>
+          <input id="pilot-repo" placeholder="owner/repo" required />
+          <button type="submit" class="secondary" value="load">Load report</button>
+          <button type="submit" class="primary" value="start">Start seven-day pilot</button>
+        </form>
+        <p id="pilot-status" role="status">Sign in with the admin token, then choose a repository.</p>
+        <div id="pilot-report" class="review-results" tabindex="0" role="region" aria-label="Silent pilot results"></div>
       </div>
     </div>
   </section>
@@ -341,6 +367,10 @@ async function refresh() {
   }
 }
 
+function reviewStage(stage) {
+  return stage ? stage.replaceAll("_", " ") : "";
+}
+
 async function loadReviews() {
   const repo = encodeURIComponent(document.getElementById("rev-repo-filter").value.trim());
   const st = encodeURIComponent(document.getElementById("rev-status-filter").value);
@@ -353,13 +383,16 @@ async function loadReviews() {
     c.textContent = "";
     if (items.length === 0) { c.innerHTML = '<div class="empty">No matching reviews recorded.</div>'; return; }
     const tbl = document.createElement("table");
-    tbl.innerHTML = "<thead><tr><th>PR</th><th>SHA</th><th>Status</th><th>Model</th><th>Verdict</th><th>Findings</th><th>Duration</th></tr></thead>";
+    tbl.innerHTML = "<thead><tr><th scope='col'>PR</th><th scope='col'>Commit</th><th scope='col'>Status</th><th scope='col'>Stage / reason</th><th scope='col'>Model</th><th scope='col'>Verdict</th><th scope='col'>Findings</th><th scope='col'>Duration</th></tr></thead>";
     const tb = document.createElement("tbody");
     for (const r of items) {
       const tr = document.createElement("tr");
       tr.appendChild(makeCell(r.pr_key || "-", "mono"));
-      tr.appendChild(makeCell((r.head_sha || "-").slice(0, 8), "mono"));
+      const sha = makeCell((r.head_sha || "-").slice(0, 12), "mono");
+      if (r.head_sha) sha.title = r.head_sha;
+      tr.appendChild(sha);
       tr.appendChild(makeCell(r.status || "-"));
+      tr.appendChild(makeCell([reviewStage(r.stage), reviewStage(r.reason)].filter(Boolean).join(": ") || "-"));
       tr.appendChild(makeCell(r.model || "-"));
       tr.appendChild(makeCell(r.verdict || "-"));
       const fCount = Array.isArray(r.findings) ? r.findings.length : 0;
@@ -525,6 +558,94 @@ document.getElementById("dry-run-form").addEventListener("submit", async (e) => 
     outEl.textContent = JSON.stringify(JSON.parse(text), null, 2);
   } catch (err) {
     outEl.textContent = "Replay failed: " + err.message;
+  }
+});
+
+const pilotForm = document.getElementById("pilot-form");
+const pilotStatus = document.getElementById("pilot-status");
+const pilotReport = document.getElementById("pilot-report");
+
+async function pilotRequest(url, payload) {
+  const response = await fetch(url, payload ? {
+    method: "POST", headers: writeHeaders(), body: JSON.stringify(payload)
+  } : { cache: "no-store" });
+  if (!response.ok) throw new Error((await response.text()).trim() || "HTTP " + response.status);
+  return response.status === 204 ? null : response.json();
+}
+
+async function showPilot(repo) {
+  const report = await pilotRequest("/api/pilot/report?repo=" + encodeURIComponent(repo));
+  const totals = report.totals;
+  pilotStatus.textContent = (report.active ? "Active until " : "Ended ") +
+    new Date(report.ends_at).toLocaleString() + ". " + totals.analyzed_prs +
+    " PRs, " + totals.findings + " findings.";
+  pilotReport.textContent = "";
+  if (!report.runs?.length) {
+    pilotReport.textContent = "No reviews collected yet. Open or update a PR in this repository.";
+    return;
+  }
+  const tbl = document.createElement("table");
+  tbl.innerHTML = "<thead><tr><th scope='col'>PR / commit</th><th scope='col'>Result</th><th scope='col'>Findings and feedback</th></tr></thead>";
+  const body = tbl.createTBody();
+  for (const run of report.runs) {
+    const row = body.insertRow();
+    const commit = makeCell(run.pr_key + " · " + run.sha.slice(0, 12), "mono");
+    commit.title = run.sha;
+    row.append(commit, makeCell(run.result));
+    const findings = row.insertCell();
+    if (!run.candidate_findings?.length) {
+      findings.textContent = run.finding_total + " findings";
+      continue;
+    }
+    const list = document.createElement("ul");
+    for (const finding of run.candidate_findings) {
+      const item = document.createElement("li");
+      const desc = document.createElement("div");
+      desc.textContent = [finding.rule, finding.path, finding.title].filter(Boolean).join(" · ");
+      item.appendChild(desc);
+      const vote = document.createElement("select");
+      vote.setAttribute("aria-label", "Feedback for " + desc.textContent);
+      for (const [value, text] of [["", "Not rated"], ["useful", "Useful"], ["noise", "Noise"]]) {
+        const option = new Option(text, value);
+        option.disabled = value === "";
+        vote.add(option);
+      }
+      vote.value = finding.feedback || "";
+      vote.addEventListener("change", async () => {
+        vote.disabled = true;
+        try {
+          await pilotRequest("/api/pilot/feedback", {repo, pr_key: run.pr_key, sha: run.sha, finding_id: finding.id, feedback: vote.value});
+          finding.feedback = vote.value;
+          pilotStatus.textContent = "Feedback saved for " + run.pr_key + ".";
+        } catch (err) {
+          vote.value = finding.feedback || "";
+          pilotStatus.textContent = "Feedback not saved: " + err.message;
+        } finally {
+          vote.disabled = false;
+        }
+      });
+      item.appendChild(vote);
+      list.appendChild(item);
+    }
+    findings.appendChild(list);
+  }
+  pilotReport.appendChild(tbl);
+}
+
+pilotForm.addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const repo = document.getElementById("pilot-repo").value.trim();
+  const controls = [...pilotForm.elements];
+  controls.forEach(control => control.disabled = true);
+  pilotStatus.textContent = "Loading pilot report…";
+  pilotReport.textContent = "";
+  try {
+    if (event.submitter?.value === "start") await pilotRequest("/api/pilot/start", {repo});
+    await showPilot(repo);
+  } catch (err) {
+    pilotStatus.textContent = "Could not load the pilot: " + err.message;
+  } finally {
+    controls.forEach(control => control.disabled = false);
   }
 });
 
