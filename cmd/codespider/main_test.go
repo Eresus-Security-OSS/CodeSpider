@@ -34,13 +34,13 @@ func TestMemoryRequestBodyLimits(t *testing.T) {
 	}
 
 	tests := []struct {
-		name   string
-		limit  int
+		name    string
+		limit   int
 		handler func(http.ResponseWriter, *http.Request)
-		valid  []byte
+		valid   []byte
 	}{
 		{
-			name: "memory",
+			name:  "memory",
 			limit: memoryLimit,
 			handler: func(w http.ResponseWriter, r *http.Request) {
 				handleMemoryAPI(w, r, store)
@@ -48,10 +48,10 @@ func TestMemoryRequestBodyLimits(t *testing.T) {
 			valid: []byte(`{"kind":"rule","rule":{"id":"limit-rule","instruction":"x"}}`),
 		},
 		{
-			name: "simulate",
-			limit: simulateLimit,
+			name:    "simulate",
+			limit:   simulateLimit,
 			handler: handleMemorySimulate,
-			valid: []byte(`{"rule":{"pattern":"x"}}`),
+			valid:   []byte(`{"rule":{"pattern":"x"}}`),
 		},
 	}
 	for _, tt := range tests {
@@ -99,7 +99,9 @@ func TestHTTPEndpoints(t *testing.T) {
 	pool := worker.NewPool(worker.Config{Workers: 1, QueueSize: 31, Store: st, Metrics: mc, Events: broker, Memory: mem})
 	auditLog := audit.NewLogger(t.TempDir())
 	og, _ := orggraph.Open("")
-	handler := buildHTTPHandler(cfg, pool, st, mc, broker, mem, auditLog, og, nil, nil)
+	lifecycle := &daemonLifecycle{}
+	lifecycle.setReady(true)
+	handler := buildHTTPHandler(cfg, pool, st, mc, broker, mem, auditLog, og, nil, nil, lifecycle)
 
 	// /healthz
 	rec := httptest.NewRecorder()

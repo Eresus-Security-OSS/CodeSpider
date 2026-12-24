@@ -14,6 +14,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -248,21 +249,29 @@ func main() {
 		}
 	}()
 
+	lifecycle := &daemonLifecycle{}
+	listener, err := net.Listen("tcp", cfg.ListenAddr)
+	if err != nil {
+		logger.Error("http server listen failed", "err", err)
+		os.Exit(1)
+	}
 	srv := &http.Server{
 		Addr:              cfg.ListenAddr,
-		Handler:           buildHTTPHandler(cfg, pool, st, metricsCollector, eventBroker, memStore, auditLog, orgGraph, updateMonitor, pilots),
+		Handler:           buildHTTPHandler(cfg, pool, st, metricsCollector, eventBroker, memStore, auditLog, orgGraph, updateMonitor, pilots, lifecycle),
 		ReadHeaderTimeout: 10 * time.Second,
 	}
 
+	lifecycle.setReady(true)
 	go func() {
 		logger.Info("CodeSpider 24/7 daemon listening", "addr", cfg.ListenAddr, "model", cfg.LLMModel)
-		if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+		if err := srv.Serve(listener); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			logger.Error("http server error", "err", err)
 			stop()
 		}
 	}()
 
 	<-ctx.Done()
+	lifecycle.setReady(false)
 	logger.Info("shutting down CodeSpider daemon")
 
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
@@ -272,7 +281,7 @@ func main() {
 	logger.Info("CodeSpider stopped cleanly")
 }
 
-func buildHTTPHandler(cfg config.Config, pool *worker.Pool, st *store.Store, mc *metrics.Collector, broker *events.Broker, mem *memory.Store, auditLog *audit.Logger, orgGraph *orggraph.Graph, updates *update.Monitor, pilots *pilot.Store) http.Handler {
+func buildHTTPHandler(cfg config.Config, pool *worker.Pool, st *store.Store, mc *metrics.Collector, broker *events.Broker, mem *memory.Store, auditLog *audit.Logger, orgGraph *orggraph.Graph, updates *update.Monitor, pilots *pilot.Store, lifecycle *daemonLifecycle) http.Handler {
 	mux := http.NewServeMux()
 	registerOperationsAPI(mux, cfg.AdminToken, apiDeps{
 		pool:      pool,
@@ -308,14 +317,8 @@ func buildHTTPHandler(cfg config.Config, pool *worker.Pool, st *store.Store, mc 
 			OnSkipped:     pool.RecordWebhookSkip,
 		})
 	}
-	mux.HandleFunc("/healthz", func(w http.ResponseWriter, r *http.Request) {
-		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write([]byte("ok"))
-	})
-	mux.HandleFunc("/readyz", func(w http.ResponseWriter, r *http.Request) {
-		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write([]byte("ready"))
-	})
+	mux.HandleFunc("/healthz", lifecycle.healthz)
+	mux.HandleFunc("/readyz", lifecycle.readyz)
 	mux.HandleFunc("/api/session", func(w http.ResponseWriter, r *http.Request) {
 		handleSessionLogin(w, r, cfg.AdminToken)
 	})
