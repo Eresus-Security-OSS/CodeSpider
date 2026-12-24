@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -22,6 +23,7 @@ func runDoctorCLI(args []string, out, stderr io.Writer) int {
 	configPath := fs.String("f", "", "Path to codespider.yaml")
 	repo := fs.String("repo", "", "Repository to check (owner/repo); defaults to the sole configured repository")
 	configOnly := fs.Bool("config-only", false, "Validate local configuration without network requests")
+	jsonMode := fs.Bool("json", false, "Print a stable JSON diagnostic report")
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return 0
@@ -50,6 +52,9 @@ func runDoctorCLI(args []string, out, stderr io.Writer) int {
 	if err != nil {
 		fmt.Fprintln(stderr, "FAIL config: GitHub App key could not be loaded; check the key path and PEM format")
 		return 1
+	}
+	if *jsonMode {
+		return runDoctorJSON(cfg, *configOnly, *repo, out, stderr, tokenSource)
 	}
 	fmt.Fprintln(out, "OK config: YAML and local credentials loaded")
 	if *configOnly {
@@ -86,6 +91,71 @@ func runDoctorCLI(args []string, out, stderr io.Writer) int {
 		return 1
 	}
 	return 0
+}
+
+type doctorCheck struct {
+	Name    string `json:"name"`
+	Status  string `json:"status"`
+	Message string `json:"message,omitempty"`
+}
+
+type doctorReport struct {
+	Status string        `json:"status"`
+	Checks []doctorCheck `json:"checks"`
+}
+
+func runDoctorJSON(cfg config.Config, configOnly bool, repo string, out, stderr io.Writer, tokenSource func(context.Context) (string, error)) int {
+	report := doctorReport{Status: "ok"}
+	add := func(name, status, message string) {
+		report.Checks = append(report.Checks, doctorCheck{Name: name, Status: status, Message: message})
+		if status == "failed" {
+			report.Status = "failed"
+		}
+	}
+	add("config", "ok", "YAML and local credentials loaded")
+	code := 0
+	if !configOnly {
+		if repo == "" {
+			if repos := forgeRepos(cfg); len(repos) == 1 {
+				repo = repos[0]
+			} else {
+				add("forge", "failed", "pass -repo owner/repo to choose a repository")
+				code = 2
+			}
+		}
+		if code == 0 {
+			owner, name, ok := strings.Cut(repo, "/")
+			if !ok || owner == "" || name == "" || owner == "." || owner == ".." || name == "." || name == ".." || strings.ContainsAny(repo, "\\\t\r\n ") || strings.Contains(name, "/") {
+				add("forge", "failed", "expected -repo owner/repo")
+				code = 2
+			} else {
+				client := &http.Client{Timeout: 5 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+				var forgeOutput, modelOutput bytes.Buffer
+				forgeErr := doctorForge(client, tokenSource, cfg.ForgeProvider, forgeAPIURL(cfg), owner, name, &forgeOutput)
+				modelErr := doctorModel(client, cfg, &modelOutput)
+				if forgeErr != nil {
+					add("forge", "failed", forgeErr.Error())
+					code = 1
+				} else {
+					add("forge", "ok", strings.TrimSpace(forgeOutput.String()))
+				}
+				if modelErr != nil {
+					add("model", "failed", modelErr.Error())
+					code = 1
+				} else {
+					add("model", "ok", strings.TrimSpace(modelOutput.String()))
+				}
+				add("writes", "not_checked", "webhook delivery and permission to post reviews are not tested; no writes performed")
+			}
+		}
+	}
+	encoder := json.NewEncoder(out)
+	encoder.SetEscapeHTML(false)
+	if err := encoder.Encode(report); err != nil {
+		fmt.Fprintln(stderr, "doctor: could not write JSON report")
+		return 1
+	}
+	return code
 }
 
 func doctorValidURL(raw string) bool {

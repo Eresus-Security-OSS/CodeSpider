@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -53,6 +54,25 @@ func TestDoctorChecksEndpointsWithoutPosting(t *testing.T) {
 				t.Fatalf("exit=%d output=%s", code, text)
 			}
 		})
+	}
+}
+
+func TestDoctorJSONConfigOnlyReport(t *testing.T) {
+	cfg := filepath.Join(t.TempDir(), "codespider.yaml")
+	data := "gitea:\\n  base_url: http://127.0.0.1:3000\\n  token: fixture-secret\\n  repos: [team/invoices]\\nllm:\\n  base_url: http://127.0.0.1:4000/v1\\n  api_key: fixture-key\\n  model: reviewer\\n"
+	if err := os.WriteFile(cfg, []byte(data), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var out, stderr bytes.Buffer
+	if code := runDoctorCLI([]string{"-f", cfg, "-config-only", "-json"}, &out, &stderr); code != 0 {
+		t.Fatalf("exit=%d stderr=%s", code, stderr.String())
+	}
+	var report doctorReport
+	if err := json.Unmarshal(out.Bytes(), &report); err != nil {
+		t.Fatalf("invalid JSON %q: %v", out.String(), err)
+	}
+	if report.Status != "ok" || len(report.Checks) != 1 || report.Checks[0].Name != "config" || strings.Contains(out.String(), "fixture-") {
+		t.Fatalf("unexpected report: %s", out.String())
 	}
 }
 
