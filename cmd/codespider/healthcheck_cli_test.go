@@ -50,6 +50,20 @@ func TestRunHealthcheckCLIStatusAndRedirectHandling(t *testing.T) {
 		})
 	}
 }
+func TestHealthcheckDefaultOutputIsQuiet(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer srv.Close()
+	var stdout, stderr strings.Builder
+	if code := runHealthcheckCLIWithWriters([]string{"-addr", srv.URL}, &stdout, &stderr); code != 0 {
+		t.Fatalf("exit=%d, want 0", code)
+	}
+	if stdout.Len() != 0 || stderr.Len() != 0 {
+		t.Fatalf("default output: stdout=%q stderr=%q", stdout.String(), stderr.String())
+	}
+}
+
 func TestHealthcheckOutputModes(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		http.Error(w, "token=secret-detail", http.StatusServiceUnavailable)
