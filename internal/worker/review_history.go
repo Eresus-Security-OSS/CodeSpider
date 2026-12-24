@@ -37,8 +37,11 @@ const (
 
 	reviewReasonQueued              = "review_queued"
 	reviewReasonQueueFull           = "queue_full"
+	reviewReasonQueueStorage        = "queue_storage_error"
+	reviewReasonRetriesExhausted    = "retries_exhausted"
 	reviewReasonStarted             = "review_started"
 	reviewReasonPaused              = "paused"
+	reviewReasonPRClosed            = "pr_closed"
 	reviewReasonDraft               = "draft"
 	reviewReasonBot                 = "bot"
 	reviewReasonOwnPR               = "own_pr"
@@ -78,6 +81,7 @@ var reviewOutcomeCodes = map[string]map[string]map[string]struct{}{
 			reviewReasonAlreadyReviewed: {},
 		},
 		reviewStageFilter: {
+			reviewReasonPRClosed:         {},
 			reviewReasonDraft:            {},
 			reviewReasonBot:              {},
 			reviewReasonOwnPR:            {},
@@ -100,7 +104,8 @@ var reviewOutcomeCodes = map[string]map[string]map[string]struct{}{
 		reviewStageComplete: {reviewReasonCompleted: {}},
 	},
 	reviewStatusFailed: {
-		reviewStageEnqueue:     {reviewReasonQueueFull: {}},
+		reviewStageEnqueue:     {reviewReasonQueueFull: {}, reviewReasonQueueStorage: {}},
+		reviewStageReview:      {reviewReasonRetriesExhausted: {}},
 		reviewStageHydrate:     {reviewReasonMetadataUnavailable: {}},
 		reviewStageFetch:       {reviewReasonDiffUnavailable: {}},
 		reviewStageAgent:       {reviewReasonReviewFailed: {}},

@@ -69,8 +69,7 @@ func (h *WebhookHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	if h.OnTrigger != nil {
 		if err := h.OnTrigger(trigger); err != nil {
-			h.record(eventType, "error")
-			http.Error(w, fmt.Sprintf("enqueue failed: %v", err), http.StatusInternalServerError)
+			h.record(eventType, gitea.WriteEnqueueError(w, err))
 			return
 		}
 	}

@@ -164,6 +164,9 @@ func (c *Client) Chat(ctx context.Context, messages []Message, tools []ToolDefin
 			return chatResp, nil
 		}
 		lastErr = callErr
+		if retryable {
+			lastErr = fmt.Errorf("%w: %w", ErrTransient, callErr)
+		}
 		if !retryable || attempt == c.maxRetries {
 			break
 		}
@@ -231,6 +234,9 @@ func (c *Client) doOnce(ctx context.Context, raw []byte) (ChatResponse, time.Dur
 		Usage:   parsed.Usage,
 	}, 0, false, nil
 }
+
+// ErrTransient reports an upstream failure that can be retried.
+var ErrTransient = fmt.Errorf("temporary model failure")
 
 func isRetryableStatus(code int) bool {
 	switch code {

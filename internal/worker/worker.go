@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/Eresus-Security-OSS/CodeSpider/internal/agent"
@@ -34,6 +35,11 @@ import (
 type activeJob struct {
 	id     uint64
 	cancel context.CancelFunc
+}
+
+type reviewQueueKey struct {
+	owner, repo, sha string
+	number           int64
 }
 
 // DryRunResult captures the full output of a synchronous, offline, or dry-run PR review.
@@ -68,7 +74,14 @@ type Pool struct {
 	sandboxMode             string
 	alertWebhookURL         string
 	jobTimeout              time.Duration
-	queue                   chan gitea.ReviewTrigger
+	queueLimit              int
+	repoConcurrency         int
+	queueMu                 sync.Mutex
+	queue                   []queuedReview
+	queueWake               chan struct{}
+	repoActive              map[string]int
+	repoOrder               []string
+	repoCursor              int
 	forge                   provider.ForgeProvider
 	workspace               *workspace.Manager
 	agent                   *agent.Runner
@@ -85,16 +98,27 @@ type Pool struct {
 	logger                  *slog.Logger
 
 	mu        sync.Mutex
-	historyMu sync.Mutex
 	nextJobID uint64
 	active    map[string]activeJob
 	wg        sync.WaitGroup
+
+	// historyMu serializes spool changes and orders admission before review history.
+	historyMu       sync.Mutex
+	inFlight        map[reviewQueueKey]struct{}
+	waiting         map[time.Time]int
+	spool           *reviewSpool
+	budget          *reviewBudget
+	deadLetters     *deadLetterStore
+	opsFailures     atomic.Int64
+	queueDiskErrors uint64
 }
 
 // Config bundles dependencies for the worker Pool.
 type Config struct {
 	Workers   int
 	QueueSize int
+	// RepoConcurrency limits simultaneous reviews per repository; zero defaults to 1 when contended.
+	RepoConcurrency int
 	// JobTimeout bounds one PR review job end to end. Zero means 5 minutes.
 	JobTimeout                time.Duration
 	EnableWrite               bool
@@ -160,7 +184,10 @@ func NewPool(cfg Config) *Pool {
 		sandboxMode:             cfg.SandboxMode,
 		alertWebhookURL:         cfg.AlertWebhookURL,
 		jobTimeout:              jobTimeoutOrDefault(cfg.JobTimeout),
-		queue:                   make(chan gitea.ReviewTrigger, cfg.QueueSize),
+		queueLimit:              cfg.QueueSize,
+		repoConcurrency:         cfg.RepoConcurrency,
+		queueWake:               make(chan struct{}, 1),
+		repoActive:              make(map[string]int),
 		forge:                   forge,
 		workspace:               cfg.Workspace,
 		agent:                   cfg.Agent,
@@ -176,6 +203,8 @@ func NewPool(cfg Config) *Pool {
 		pilot:                   cfg.Pilot,
 		logger:                  cfg.Logger,
 		active:                  make(map[string]activeJob),
+		inFlight:                make(map[reviewQueueKey]struct{}),
+		waiting:                 make(map[time.Time]int),
 	}
 }
 
@@ -263,20 +292,8 @@ func (p *Pool) ReconcileOnce(ctx context.Context, repos []string) int {
 				PRNumber: pr.Number,
 				HeadSHA:  pr.Head.SHA,
 			}
-			if p.skipDrafts && gitea.IsDraftPR(pr) {
-				p.recordReviewOutcome(trigger, reviewStatusSkipped, reviewStageFilter, reviewReasonDraft)
-				continue
-			}
-			prAuthor := pr.User.Username
-			if prAuthor == "" {
-				prAuthor = pr.User.Login
-			}
-			if p.authorName != "" && strings.EqualFold(prAuthor, p.authorName) {
-				p.recordReviewOutcome(trigger, reviewStatusSkipped, reviewStageFilter, reviewReasonOwnPR)
-				continue
-			}
-			if p.ignoreBots && gitea.IsBotUser(pr.User) {
-				p.recordReviewOutcome(trigger, reviewStatusSkipped, reviewStageFilter, reviewReasonBot)
+			if reason := p.automaticReviewSkip(pr); reason != "" {
+				p.recordReviewOutcome(trigger, reviewStatusSkipped, reviewStageFilter, reason)
 				continue
 			}
 			if p.IsActive(prKey) {
@@ -294,22 +311,24 @@ func (p *Pool) ReconcileOnce(ctx context.Context, repos []string) int {
 			if p.pilot.HasCommit(target.owner+"/"+target.repo, prKey, pr.Head.SHA) {
 				continue
 			}
-			cloneURL := pr.Base.Repo.CloneURL
-			if cloneURL == "" {
-				cloneURL = target.cloneURL
+			if p.isDeadLetter(trigger) {
+				continue
 			}
-			trigger.IsFork = isForkPR(p.forge, pr, pr.Base.Repo)
-			trigger.CloneURL = cloneURL
-			trigger.PRTitle = pr.Title
-			trigger.PRBody = pr.Body
-			trigger.BaseRef = pr.Base.Ref
-			trigger.HeadRef = pr.Head.Ref
-			trigger.HeadRemoteRef = githubPullRef(p.forge, pr.Number)
-			if err := p.Enqueue(trigger); err != nil {
+			p.populateReviewTrigger(&trigger, pr)
+			if trigger.CloneURL == "" {
+				trigger.CloneURL = target.cloneURL
+			}
+			added, err := p.enqueue(trigger)
+			if err != nil {
+				if !errors.Is(err, gitea.ErrReviewQueueFull) {
+					hadError = true
+				}
 				p.logger.Warn("reconciler failed to enqueue PR", "pr", prKey, "err", err)
 				break
 			}
-			enqueued++
+			if added {
+				enqueued++
+			}
 		}
 	}
 	p.metrics.RecordReconcile(!hadError)
@@ -317,6 +336,31 @@ func (p *Pool) ReconcileOnce(ctx context.Context, repos []string) int {
 		p.logger.Info("reconciler enqueued unreviewed PRs", "count", enqueued)
 	}
 	return enqueued
+}
+
+func (p *Pool) automaticReviewSkip(pr gitea.PullRequest) string {
+	if p.skipDrafts && gitea.IsDraftPR(pr) {
+		return reviewReasonDraft
+	}
+	prAuthor := pr.User.Username
+	if prAuthor == "" {
+		prAuthor = pr.User.Login
+	}
+	if p.authorName != "" && strings.EqualFold(prAuthor, p.authorName) {
+		return reviewReasonOwnPR
+	}
+	if p.ignoreBots && gitea.IsBotUser(pr.User) {
+		return reviewReasonBot
+	}
+	return ""
+}
+
+func (p *Pool) populateReviewTrigger(t *gitea.ReviewTrigger, pr gitea.PullRequest) {
+	t.CloneURL = pr.Base.Repo.CloneURL
+	t.PRTitle, t.PRBody = pr.Title, pr.Body
+	t.BaseRef, t.HeadRef = pr.Base.Ref, pr.Head.Ref
+	t.IsFork = isForkPR(p.forge, pr, pr.Base.Repo)
+	t.HeadRemoteRef = githubPullRef(p.forge, t.PRNumber)
 }
 
 type repoTarget struct {
@@ -383,26 +427,52 @@ func (p *Pool) Wait() {
 	p.wg.Wait()
 }
 
-// Enqueue submits a trigger to the worker queue without blocking indefinitely.
+// Enqueue accepts a trigger or coalesces it with an outstanding automatic review of the same commit.
 func (p *Pool) Enqueue(t gitea.ReviewTrigger) error {
-	if isAutomaticReview(t) {
-		p.historyMu.Lock()
-		defer p.historyMu.Unlock()
-		select {
-		case p.queue <- t:
-			p.appendReviewOutcome(t, reviewStatusQueued, reviewStageEnqueue, reviewReasonQueued)
-			return nil
-		default:
+	if p.isDeadLetter(t) {
+		return nil
+	}
+	_, err := p.enqueue(t)
+	return err
+}
+
+func (p *Pool) enqueue(t gitea.ReviewTrigger) (bool, error) {
+	key, tracked := queueKey(t)
+	p.historyMu.Lock()
+	defer p.historyMu.Unlock()
+	if _, exists := p.inFlight[key]; tracked && exists {
+		return false, nil
+	}
+	if p.QueueDepth() >= p.queueLimit {
+		if tracked {
 			p.appendReviewOutcome(t, reviewStatusFailed, reviewStageEnqueue, reviewReasonQueueFull)
-			return errors.New("worker queue is full")
+		}
+		return false, gitea.ErrReviewQueueFull
+	}
+	if tracked && p.spool != nil {
+		if err := p.spool.save(key); err != nil {
+			p.queueDiskErrors++
+			p.logger.Error("failed to save queued review", "err", err)
+			p.appendReviewOutcome(t, reviewStatusFailed, reviewStageEnqueue, reviewReasonQueueStorage)
+			return false, gitea.ErrReviewQueueStorage
 		}
 	}
-	select {
-	case p.queue <- t:
-		return nil
-	default:
-		return errors.New("worker queue is full")
+	// Producers are serialized, so workers can only free channel space here.
+	now := time.Now()
+	p.waiting[now]++
+	p.enqueueScheduled(queuedReview{ReviewTrigger: t, queuedAt: now})
+	if tracked {
+		p.inFlight[key] = struct{}{}
+		p.appendReviewOutcome(t, reviewStatusQueued, reviewStageEnqueue, reviewReasonQueued)
 	}
+	return true, nil
+}
+
+func queueKey(t gitea.ReviewTrigger) (reviewQueueKey, bool) {
+	if !isAutomaticReview(t) || !validReviewHistoryMetadata(t) {
+		return reviewQueueKey{}, false
+	}
+	return reviewQueueKey{owner: t.Owner, repo: t.Repo, sha: t.HeadSHA, number: t.PRNumber}, true
 }
 
 // ActiveCount returns the number of PR jobs currently executing.
@@ -422,7 +492,151 @@ func (p *Pool) IsActive(prKey string) bool {
 
 // QueueDepth returns the number of triggers currently waiting in the queue.
 func (p *Pool) QueueDepth() int {
+	p.queueMu.Lock()
+	defer p.queueMu.Unlock()
 	return len(p.queue)
+}
+
+func (p *Pool) enqueueScheduled(job queuedReview) {
+	p.queueMu.Lock()
+	repo := repositoryKey(job.ReviewTrigger)
+	if len(p.queue) == 0 || !hasRepository(p.queue, repo) {
+		p.repoOrder = append(p.repoOrder, repo)
+	}
+	p.queue = append(p.queue, job)
+	p.queueMu.Unlock()
+	select {
+	case p.queueWake <- struct{}{}:
+	default:
+	}
+}
+
+func repositoryKey(t gitea.ReviewTrigger) string { return t.Owner + "/" + t.Repo }
+
+func hasRepository(jobs []queuedReview, repo string) bool {
+	for _, job := range jobs {
+		if repositoryKey(job.ReviewTrigger) == repo {
+			return true
+		}
+	}
+	return false
+}
+
+func (p *Pool) dequeue(ctx context.Context) (queuedReview, bool) {
+	var timer *time.Timer
+	defer func() {
+		if timer != nil {
+			timer.Stop()
+		}
+	}()
+	for ctx.Err() == nil {
+		p.queueMu.Lock()
+		var retry <-chan time.Time
+		if len(p.queue) > 0 {
+			idx, repoIndex := p.nextScheduled()
+			if idx >= 0 {
+				job := p.queue[idx]
+				copy(p.queue[idx:], p.queue[idx+1:])
+				p.queue[len(p.queue)-1] = queuedReview{}
+				p.queue = p.queue[:len(p.queue)-1]
+				repo := repositoryKey(job.ReviewTrigger)
+				p.repoActive[repo]++
+				if !hasRepository(p.queue, repo) {
+					p.repoOrder = append(p.repoOrder[:repoIndex], p.repoOrder[repoIndex+1:]...)
+				} else {
+					repoIndex++
+				}
+				p.repoCursor = 0
+				if len(p.repoOrder) > 0 {
+					p.repoCursor = repoIndex % len(p.repoOrder)
+				}
+				more := len(p.queue) > 0
+				p.queueMu.Unlock()
+				if more {
+					select {
+					case p.queueWake <- struct{}{}:
+					default:
+					}
+				}
+				return job, true
+			}
+			if p.budget != nil {
+				if timer == nil {
+					timer = time.NewTimer(time.Second)
+				} else {
+					timer.Reset(time.Second)
+				}
+				retry = timer.C
+			}
+		}
+		p.queueMu.Unlock()
+		select {
+		case <-ctx.Done():
+		case <-p.queueWake:
+		case <-retry:
+		}
+	}
+	return queuedReview{}, false
+}
+
+func (p *Pool) nextScheduled() (int, int) {
+	fallbackJob, fallbackRepo := -1, -1
+	for i := range p.repoOrder {
+		repoIndex := (p.repoCursor + i) % len(p.repoOrder)
+		repo := p.repoOrder[repoIndex]
+		for j, job := range p.queue {
+			if repositoryKey(job.ReviewTrigger) != repo {
+				continue
+			}
+			if !p.reviewRunnable(job) || (p.budget != nil && isAutomaticReview(job.ReviewTrigger) && p.repoActive[repo] > 0) {
+				continue
+			}
+			if p.repoActive[repo] < max(1, p.repoConcurrency) {
+				return j, repoIndex
+			}
+			if fallbackJob < 0 {
+				fallbackJob, fallbackRepo = j, repoIndex
+			}
+			break
+		}
+	}
+	return fallbackJob, fallbackRepo
+}
+
+func (p *Pool) releaseRepository(job queuedReview) {
+	repo := repositoryKey(job.ReviewTrigger)
+	p.queueMu.Lock()
+	if p.repoActive[repo] > 1 {
+		p.repoActive[repo]--
+	} else {
+		delete(p.repoActive, repo)
+	}
+	p.queueMu.Unlock()
+	select {
+	case p.queueWake <- struct{}{}:
+	default:
+	}
+}
+
+// QueueTelemetry reports waiting age and storage failures since startup.
+func (p *Pool) QueueTelemetry() (float64, uint64) {
+	p.historyMu.Lock()
+	defer p.historyMu.Unlock()
+	var oldest time.Time
+	for at := range p.waiting {
+		if oldest.IsZero() || at.Before(oldest) {
+			oldest = at
+		}
+	}
+	if oldest.IsZero() {
+		return 0, p.queueDiskErrors
+	}
+	return max(0, time.Since(oldest).Seconds()), p.queueDiskErrors
+}
+
+// QueueCapacity returns the maximum number of triggers waiting for workers.
+func (p *Pool) QueueCapacity() int {
+	return p.queueLimit
 }
 
 // ExecuteSync runs a single review or dry-run synchronously and returns the full result.
@@ -441,14 +655,99 @@ func (p *Pool) runWorker(ctx context.Context, id int) {
 		case <-ctx.Done():
 			p.logger.Info("worker stopping", "worker_id", id)
 			return
-		case trigger := <-p.queue:
+		default:
+			trigger, ok := p.dequeue(ctx)
+			if !ok {
+				p.logger.Info("worker stopping", "worker_id", id)
+				return
+			}
 			p.handleTrigger(ctx, id, trigger)
 		}
 	}
 }
 
-func (p *Pool) handleTrigger(parentCtx context.Context, workerID int, t gitea.ReviewTrigger) {
-	_, _ = p.runJob(parentCtx, workerID, t)
+func (p *Pool) handleTrigger(parentCtx context.Context, workerID int, job queuedReview) {
+	defer p.releaseRepository(job)
+	t := job.ReviewTrigger
+	p.historyMu.Lock()
+	if p.waiting[job.queuedAt] <= 1 {
+		delete(p.waiting, job.queuedAt)
+	} else {
+		p.waiting[job.queuedAt]--
+	}
+	p.historyMu.Unlock()
+	key, tracked := queueKey(t)
+	requeued := false
+	if tracked {
+		defer func() {
+			if requeued {
+				return
+			}
+			p.historyMu.Lock()
+			defer p.historyMu.Unlock()
+			if p.spool != nil && parentCtx.Err() == nil {
+				if err := p.spool.complete(key); err != nil {
+					p.queueDiskErrors++
+					p.logger.Error("failed to remove completed review from queue", "err", err)
+				}
+			}
+			delete(p.inFlight, key)
+		}()
+	}
+	var tokens int
+	if p.budget != nil && isAutomaticReview(t) {
+		reservation, ok := p.budget.begin(repositoryKey(t))
+		if !ok {
+			p.historyMu.Lock()
+			p.waiting[job.queuedAt]++
+			p.enqueueScheduled(job)
+			p.historyMu.Unlock()
+			requeued = true
+			return
+		}
+		started := time.Now()
+		defer func() {
+			if err := p.budget.finish(reservation, tokens, time.Since(started)); err != nil {
+				p.logger.Error("failed to persist review budget usage", "err", err)
+			}
+		}()
+	}
+	for attempt := 1; parentCtx.Err() == nil; attempt++ {
+		var err error
+		ready := true
+		if job.recovered || attempt > 1 {
+			ready, err = p.refreshRecoveredReview(parentCtx, &t)
+		}
+		if ready {
+			var result DryRunResult
+			result, err = p.runJob(parentCtx, workerID, t)
+			tokens += result.TokensUsed
+			if err == nil && tracked && p.store != nil && p.store.IsAlreadyReviewed(store.PRKey(t.Owner, t.Repo, t.PRNumber), t.HeadSHA) {
+				p.forgetDeadLetter(t)
+			}
+		}
+		if tracked && (ready || err != nil) && parentCtx.Err() == nil {
+			p.observeUpstream(err)
+		}
+		if !tracked || p.spool == nil || !retryableReviewError(err) || parentCtx.Err() != nil {
+			return
+		}
+		if attempt == 3 {
+			if err := p.rememberExhausted(t); err != nil {
+				p.logger.Error("failed to save exhausted review", "err", err)
+			}
+			p.recordReviewOutcome(t, reviewStatusFailed, reviewStageReview, reviewReasonRetriesExhausted)
+			p.logger.Warn("automatic review retries exhausted", "pr", store.PRKey(t.Owner, t.Repo, t.PRNumber))
+			return
+		}
+		timer := time.NewTimer(time.Second << (attempt - 1))
+		select {
+		case <-parentCtx.Done():
+			timer.Stop()
+			return
+		case <-timer.C:
+		}
+	}
 }
 
 func (p *Pool) runJob(parentCtx context.Context, workerID int, t gitea.ReviewTrigger) (DryRunResult, error) {
@@ -896,10 +1195,11 @@ func (p *Pool) runJob(parentCtx context.Context, workerID int, t gitea.ReviewTri
 		VerifyHeadSHA: func(vCtx context.Context) error {
 			return p.verifyHeadUnchanged(vCtx, t)
 		},
-		EnableWrite:      p.enableWrite && !t.DryRun,
-		EnableProofOfBug: p.enableProofOfBug,
-		DryRun:           t.DryRun,
-		AuthorName:       p.authorName,
+		EnableWrite:       p.enableWrite && !t.DryRun,
+		EnableProofOfBug:  p.enableProofOfBug,
+		DryRun:            t.DryRun,
+		AuthorName:        p.authorName,
+		DeduplicateReview: p.spool != nil && isAutomaticReview(t) && t.HeadSHA != "",
 		OnToolCall: func(name, summary string) {
 			p.events.Publish(events.Event{
 				PRKey:   prKey,
@@ -919,6 +1219,7 @@ func (p *Pool) runJob(parentCtx context.Context, workerID int, t gitea.ReviewTri
 
 	agentStart := time.Now()
 	res, err := p.agent.Run(jobCtx, t, reg)
+	out.TokensUsed = res.TokensUsed
 	if err != nil {
 		if !t.DryRun {
 			stage, reason := reviewStageAgent, reviewReasonReviewFailed
@@ -961,7 +1262,14 @@ func (p *Pool) runJob(parentCtx context.Context, workerID int, t gitea.ReviewTri
 
 	// Fallback: if the agent returned text without calling submit_review/reply_comment, post it.
 	if !t.DryRun && !res.Submitted && res.FinalText != "" && p.forge != nil && policy.CheckSideEffectAllowed(policy.EffectPostComment, perms) == nil {
-		if postErr := p.forge.PostComment(jobCtx, t.Owner, t.Repo, t.PRNumber, res.FinalText); postErr != nil {
+		var postErr error
+		if p.spool != nil && isAutomaticReview(t) && t.HeadSHA != "" {
+			marker := "<!-- codespider:summary:" + t.HeadSHA + " -->"
+			postErr = p.forge.UpsertStickyComment(jobCtx, t.Owner, t.Repo, t.PRNumber, marker, marker+"\n"+res.FinalText)
+		} else {
+			postErr = p.forge.PostComment(jobCtx, t.Owner, t.Repo, t.PRNumber, res.FinalText)
+		}
+		if postErr != nil {
 			p.finishReviewWithError(jobCtx, prKey, t, startedAt, res.StepsUsed, res.TokensUsed, res.InlineComments, postErr, reviewStagePublication, reviewReasonPublicationFailed)
 			return out, postErr
 		}
@@ -979,7 +1287,6 @@ func (p *Pool) runJob(parentCtx context.Context, workerID int, t gitea.ReviewTri
 	out.SecretFindings = secretFindings
 	out.Stages = stages
 	out.StepsUsed = res.StepsUsed
-	out.TokensUsed = res.TokensUsed
 	out.BlueTeamRefuted = res.BlueTeamRefuted
 	out.DurationMs = dur.Milliseconds()
 

@@ -46,6 +46,29 @@ type ReviewTrigger struct {
 	DiffLineCount      int
 }
 
+var (
+	ErrReviewQueueFull    = errors.New("worker queue is full")
+	ErrReviewQueueStorage = errors.New("review queue storage unavailable")
+)
+
+// WriteEnqueueError maps queue admission failures to a response and a bounded metrics label.
+func WriteEnqueueError(w http.ResponseWriter, err error) string {
+	var outcome, message string
+	switch {
+	case errors.Is(err, ErrReviewQueueFull):
+		outcome, message = "queue_full", ErrReviewQueueFull.Error()
+	case errors.Is(err, ErrReviewQueueStorage):
+		outcome, message = "queue_storage_error", ErrReviewQueueStorage.Error()
+	default:
+		http.Error(w, "enqueue failed", http.StatusInternalServerError)
+		return "error"
+	}
+
+	w.Header().Set("Retry-After", "30")
+	http.Error(w, message, http.StatusServiceUnavailable)
+	return outcome
+}
+
 // WebhookHandler verifies Gitea webhooks and dispatches normalized triggers.
 type WebhookHandler struct {
 	Secret        string
@@ -101,8 +124,7 @@ func (h *WebhookHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	if h.OnTrigger != nil {
 		if err := h.OnTrigger(trigger); err != nil {
-			h.recordEvent(eventType, "error")
-			http.Error(w, fmt.Sprintf("enqueue failed: %v", err), http.StatusInternalServerError)
+			h.recordEvent(eventType, WriteEnqueueError(w, err))
 			return
 		}
 	}

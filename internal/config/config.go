@@ -66,6 +66,13 @@ type Config struct {
 	AlertWebhookURL           string
 	DataDir                   string
 	Workers                   int
+	QueueSize                 int
+	RepoConcurrency           int
+	DailyReviewTokens         int64
+	DailyReviewTime           time.Duration
+	OpsAlertInterval          time.Duration
+	OpsAlertQueueAge          time.Duration
+	OpsAlertUpstreamStreak    int64
 	ReconcileInterval         time.Duration
 	UpdateCheckInterval       time.Duration // 0 disables the outbound release check
 	LogLevel                  string
@@ -102,6 +109,7 @@ func Default() Config {
 		SandboxImage:              "golang:1.26-trixie",
 		DataDir:                   "./data",
 		Workers:                   2,
+		QueueSize:                 128,
 		ReconcileInterval:         300 * time.Second,
 		LogLevel:                  "info",
 	}
@@ -191,6 +199,12 @@ func (c Config) Validate() error {
 	}
 	if c.Workers < 1 {
 		errs = append(errs, fmt.Errorf("daemon.workers must be >= 1, got %d", c.Workers))
+	}
+	if c.OpsAlertInterval > 0 && c.AlertWebhookURL == "" {
+		errs = append(errs, errors.New("alert.webhook_url is required when operations alerts are enabled"))
+	}
+	if c.QueueSize < 1 || c.QueueSize > 10000 {
+		errs = append(errs, fmt.Errorf("daemon.queue_size must be between 1 and 10000, got %d", c.QueueSize))
 	}
 	if c.AgentMaxSteps < 1 {
 		errs = append(errs, fmt.Errorf("agent.max_steps must be >= 1, got %d", c.AgentMaxSteps))
@@ -541,6 +555,38 @@ func applyField(fullKey, rawVal string, cfg *Config) error {
 			return err
 		}
 		cfg.Workers = n
+	case "daemon.repo_concurrency", "daemon.daily_review_tokens", "daemon.daily_review_seconds",
+		"alert.ops_interval_seconds", "alert.ops_queue_age_seconds", "alert.ops_upstream_streak":
+		n, err := strconv.ParseInt(val, 10, 64)
+		if err != nil {
+			return err
+		}
+		if n < 0 || n > 1_000_000_000 {
+			return fmt.Errorf("%s must be between 0 and 1000000000", fullKey)
+		}
+		switch fullKey {
+		case "daemon.repo_concurrency":
+			if n > 10000 {
+				return fmt.Errorf("%s must be at most 10000", fullKey)
+			}
+			cfg.RepoConcurrency = int(n)
+		case "daemon.daily_review_tokens":
+			cfg.DailyReviewTokens = n
+		case "daemon.daily_review_seconds":
+			cfg.DailyReviewTime = time.Duration(n) * time.Second
+		case "alert.ops_interval_seconds":
+			cfg.OpsAlertInterval = time.Duration(n) * time.Second
+		case "alert.ops_queue_age_seconds":
+			cfg.OpsAlertQueueAge = time.Duration(n) * time.Second
+		case "alert.ops_upstream_streak":
+			cfg.OpsAlertUpstreamStreak = n
+		}
+	case "daemon.queue_size":
+		n, err := strconv.Atoi(val)
+		if err != nil {
+			return err
+		}
+		cfg.QueueSize = n
 	case "daemon.reconcile_interval_seconds":
 		n, err := strconv.Atoi(val)
 		if err != nil {

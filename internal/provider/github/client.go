@@ -593,7 +593,7 @@ func (c *Client) requestURL(ctx context.Context, endpoint, method string, in, ou
 		return fmt.Errorf("github API %s: response exceeds %d bytes", resp.Status, maxResponseBytes)
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return fmt.Errorf("github API %s: %s", resp.Status, strings.TrimSpace(string(data)))
+		return &gitea.HTTPError{Code: resp.StatusCode, Err: fmt.Errorf("github API %s: %s", resp.Status, strings.TrimSpace(string(data)))}
 	}
 	if out != nil && len(data) > 0 {
 		if p, ok := out.(*string); ok {

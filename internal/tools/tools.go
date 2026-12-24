@@ -207,6 +207,7 @@ type Params struct {
 	EnableProofOfBug      bool
 	DryRun                bool
 	AuthorName            string
+	DeduplicateReview     bool
 	OnToolCall            func(name, summary string)
 }
 
@@ -705,6 +706,24 @@ func (r *Registry) FlushReview(ctx context.Context) (err error) {
 			if err := policy.CheckSideEffectAllowed(policy.EffectPostReview, *r.params.Permissions); err != nil {
 				return err
 			}
+		}
+		if r.params.DeduplicateReview {
+			marker := "<!-- codespider:review:" + r.params.Trigger.HeadSHA + " -->"
+			reviews, err := r.params.Forge.ListPullReviews(ctx, r.params.Trigger.Owner, r.params.Trigger.Repo, r.params.Trigger.PRNumber)
+			if err != nil {
+				return err
+			}
+			for _, review := range reviews {
+				if r.params.AuthorName != "" && strings.EqualFold(reviewAuthor(review.User), r.params.AuthorName) &&
+					strings.EqualFold(review.CommitID, r.params.Trigger.HeadSHA) && strings.HasPrefix(review.Body, marker+"\n") {
+					r.State.mu.Lock()
+					r.State.Summary = strings.TrimPrefix(review.Body, marker+"\n")
+					r.State.flushed, r.State.flushing = true, false
+					r.State.mu.Unlock()
+					return nil
+				}
+			}
+			summary = marker + "\n" + summary
 		}
 		var scanErr error
 		existingMarkers, scanErr = r.existingOwnedFindingMarkers(ctx, comments, findings, commentFindingIndices)

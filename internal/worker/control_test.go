@@ -141,13 +141,14 @@ func TestResumeClearsPauseAndEnqueuesReview(t *testing.T) {
 	if st.IsPaused(prKey) {
 		t.Fatal("expected pause to be cleared")
 	}
-	select {
-	case q := <-pool.queue:
-		if q.Kind != "pr_review" || q.Command != "" || q.PRNumber != 3 {
-			t.Fatalf("unexpected resume trigger: %+v", q)
-		}
-	case <-time.After(time.Second):
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	q, ready := pool.dequeue(ctx)
+	if !ready {
 		t.Fatal("expected /resume to enqueue a review")
+	}
+	if q.Kind != "pr_review" || q.Command != "" || q.PRNumber != 3 {
+		t.Fatalf("unexpected resume trigger: %+v", q)
 	}
 
 	if _, err := pool.ExecuteSync(context.Background(), controlTrigger("resume", "dev")); err != nil {
