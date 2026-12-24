@@ -163,8 +163,21 @@ func (s *Store) UpsertRule(authorized bool, rule PolicyRule) error {
 	} else if rule.Version <= 0 {
 		rule.Version = 1
 	}
-	s.state.Rules[rule.ID] = rule
-	return s.saveLocked()
+	if s.path == "" {
+		s.state.Rules[rule.ID] = rule
+		return nil
+	}
+	next := s.state
+	next.Rules = make(map[string]PolicyRule, len(s.state.Rules)+1)
+	for id, existing := range s.state.Rules {
+		next.Rules[id] = existing
+	}
+	next.Rules[rule.ID] = rule
+	if err := s.saveSnapshotLocked(next); err != nil {
+		return err
+	}
+	s.state = next
+	return nil
 }
 
 // RecordIncident stores a postmortem incident; requires authorized=true.

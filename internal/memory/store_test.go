@@ -29,6 +29,24 @@ func TestRecordFeedbackSaveFailureLeavesStateUnchanged(t *testing.T) {
 	}
 }
 
+func TestUpsertRuleSaveFailureLeavesVersionUnchanged(t *testing.T) {
+	st, err := Open("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.UpsertRule(true, PolicyRule{ID: "review", Instruction: "check auth"}); err != nil {
+		t.Fatal(err)
+	}
+	st.path = t.TempDir() + "/missing/memory.json"
+
+	if err := st.UpsertRule(true, PolicyRule{ID: "review", Version: 1, Instruction: "check auth changes"}); err == nil {
+		t.Fatal("UpsertRule succeeded with an unavailable parent directory")
+	}
+	rules := st.Export().Rules
+	if len(rules) != 1 || rules["review"].Version != 1 || rules["review"].Instruction != "check auth" {
+		t.Fatalf("rule changed after failed save: %#v", rules)
+	}
+}
 func TestWriteSnapshotFailurePreservesExistingTarget(t *testing.T) {
 	dir := t.TempDir()
 	target := dir + "/memory.json"
