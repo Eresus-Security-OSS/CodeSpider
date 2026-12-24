@@ -73,6 +73,34 @@ func TestReviewsAPIExactPRSelectorRequiresRepository(t *testing.T) {
 	}
 }
 
+func TestReviewsAPIHeadSHAFilterIsExact(t *testing.T) {
+	reviews, err := store.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, sha := range []string{"retry-sha", "retry-sha-next"} {
+		if err := reviews.RecordRun(store.RunRecord{PRKey: "team/api#12", HeadSHA: sha, Status: "failed"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	mux := http.NewServeMux()
+	registerOperationsAPI(mux, "test-token", apiDeps{store: reviews})
+	req := httptest.NewRequest(http.MethodGet, "/api/reviews?head_sha=retry-sha", nil)
+	req.Header.Set("Authorization", "Bearer test-token")
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, req)
+	var response struct {
+		Total int               `json:"total"`
+		Items []store.RunRecord `json:"items"`
+	}
+	if rec.Code != http.StatusOK || json.Unmarshal(rec.Body.Bytes(), &response) != nil {
+		t.Fatalf("status=%d body=%q", rec.Code, rec.Body.String())
+	}
+	if response.Total != 1 || len(response.Items) != 1 || response.Items[0].HeadSHA != "retry-sha" {
+		t.Fatalf("head SHA result=%+v total=%d", response.Items, response.Total)
+	}
+}
+
 func TestHandleDryRunRejectsOversizedRequests(t *testing.T) {
 	for _, tc := range []struct {
 		name string

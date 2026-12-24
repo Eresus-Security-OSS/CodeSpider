@@ -95,6 +95,22 @@ func TestListRunsExactRepoPreservesLegacySubstring(t *testing.T) {
 	}
 }
 
+func TestListRunsHeadSHARequiresExactMatch(t *testing.T) {
+	st, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, sha := range []string{"abc123", "abc1234", "ABC123"} {
+		if err := st.RecordRun(RunRecord{PRKey: "team/api#12", HeadSHA: sha, Status: "success"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got, total := st.ListRunsFiltered(0, 10, RunFilter{HeadSHA: "abc123"})
+	if total != 1 || len(got) != 1 || got[0].HeadSHA != "abc123" {
+		t.Fatalf("head SHA result=%+v total=%d", got, total)
+	}
+}
+
 func TestSkippedRunDoesNotMarkCommitReviewed(t *testing.T) {
 	st, err := Open(t.TempDir())
 	if err != nil {

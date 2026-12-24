@@ -42,6 +42,7 @@ func registerOperationsAPI(mux *http.ServeMux, adminToken string, deps apiDeps) 
 		}
 		status := strings.TrimSpace(r.URL.Query().Get("status"))
 		repo := strings.TrimSpace(r.URL.Query().Get("repo"))
+		headSHA := strings.TrimSpace(r.URL.Query().Get("head_sha"))
 		prNumber := 0
 		if rawPR := strings.TrimSpace(r.URL.Query().Get("pr")); rawPR != "" {
 			parsedPR, err := strconv.Atoi(rawPR)
@@ -52,7 +53,8 @@ func registerOperationsAPI(mux *http.ServeMux, adminToken string, deps apiDeps) 
 			prNumber = parsedPR
 		}
 		items, total := deps.store.ListRunsFiltered(offset, limit, store.RunFilter{
-			Status: status, Repo: repo, ExactRepo: r.URL.Query().Get("repo_exact") == "true", PRNumber: prNumber,
+			Status: status, Repo: repo, ExactRepo: r.URL.Query().Get("repo_exact") == "true",
+			PRNumber: prNumber, HeadSHA: headSHA,
 		})
 		if items == nil {
 			items = []store.RunRecord{}

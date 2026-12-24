@@ -187,6 +187,7 @@ type RunFilter struct {
 	Repo      string
 	ExactRepo bool
 	PRNumber  int
+	HeadSHA   string
 }
 
 // ListRuns returns newest-first paginated run records matching optional status and
@@ -213,6 +214,9 @@ func (s *Store) ListRunsFiltered(offset, limit int, filter RunFilter) ([]RunReco
 	for i := len(s.state.RecentRuns) - 1; i >= 0; i-- {
 		r := s.state.RecentRuns[i]
 		if filter.Status != "" && !strings.EqualFold(r.Status, filter.Status) {
+			continue
+		}
+		if filter.HeadSHA != "" && r.HeadSHA != filter.HeadSHA {
 			continue
 		}
 		if filter.Repo != "" {
