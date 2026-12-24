@@ -6,6 +6,49 @@ import (
 	"testing"
 )
 
+func TestParseSkillRequiresFullFrontmatterDelimiters(t *testing.T) {
+	tests := []struct {
+		name    string
+		content string
+		wantBody string
+		wantDescription string
+	}{
+		{
+			name:    "CRLF delimiters",
+			content: "---\r\ndescription: Parsed\r\n---\r\n# Markdown\r\n",
+			wantBody: "# Markdown",
+			wantDescription: "Parsed",
+		},
+		{
+			name:    "delimiter suffix does not close frontmatter",
+			content: "---\ndescription: Parsed\n---text\n# Still frontmatter\n---\n# Markdown",
+			wantBody: "# Markdown",
+			wantDescription: "Parsed",
+		},
+		{
+			name:    "unclosed frontmatter keeps markdown intact",
+			content: "---\ndescription: Parsed\n---text\n# Markdown",
+			wantBody: "---\ndescription: Parsed\n---text\n# Markdown",
+		},
+		{
+			name:    "invalid opening keeps markdown intact",
+			content: "---text\ndescription: Parsed\n---\n# Markdown",
+			wantBody: "---text\ndescription: Parsed\n---\n# Markdown",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			sk := parseSkill("fallback", "SKILL.md", tt.content)
+			if sk.Body != tt.wantBody {
+				t.Errorf("Body = %q, want %q", sk.Body, tt.wantBody)
+			}
+			if sk.Description != tt.wantDescription {
+				t.Errorf("Description = %q, want %q", sk.Description, tt.wantDescription)
+			}
+		})
+	}
+}
+
 func TestLoadSelectedAndDiscoverAllBuiltinSkills(t *testing.T) {
 	skillsDir := filepath.Join("..", "..", "skills")
 	all, err := DiscoverAll(skillsDir)

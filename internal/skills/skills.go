@@ -169,17 +169,32 @@ func parseSkill(fallbackName, path, content string) Skill {
 		Path: path,
 		Body: content,
 	}
-	trimmed := strings.TrimSpace(content)
-	if !strings.HasPrefix(trimmed, "---") {
+	opening := strings.TrimLeft(content, " \t\r\n")
+	if opening != content {
 		return sk
 	}
-	rest := strings.TrimPrefix(trimmed, "---")
-	endIdx := strings.Index(rest, "\n---")
-	if endIdx == -1 {
+	openingEnd := strings.IndexByte(opening, '\n')
+	if openingEnd == -1 || strings.TrimSuffix(opening[:openingEnd], "\r") != "---" {
 		return sk
 	}
-	frontmatter := rest[:endIdx]
-	sk.Body = strings.TrimSpace(rest[endIdx+4:])
+
+	rest := opening[openingEnd+1:]
+	offset := 0
+	frontmatterEnd := -1
+	for _, line := range strings.SplitAfter(rest, "\n") {
+		lineContent := strings.TrimSuffix(strings.TrimSuffix(line, "\n"), "\r")
+		if lineContent == "---" {
+			frontmatterEnd = offset
+			offset += len(line)
+			break
+		}
+		offset += len(line)
+	}
+	if frontmatterEnd == -1 {
+		return sk
+	}
+	frontmatter := rest[:frontmatterEnd]
+	sk.Body = strings.TrimSpace(rest[offset:])
 	for _, line := range strings.Split(frontmatter, "\n") {
 		k, v, ok := strings.Cut(line, ":")
 		if !ok {
