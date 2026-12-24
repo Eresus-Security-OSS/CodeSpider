@@ -16,3 +16,6 @@ uses the exact repository identity even when `repo_exact` is not supplied.
 
 `head_sha=<sha>` matches the stored head commit SHA exactly, not as a substring;
 it can be combined with repo, PR, and status selectors.
+it can be combined with repo, PR, and status selectors. `stage=<stage>` and
+`reason=<code>` are case-insensitive exact matches and can be combined with
+each other and the other selectors to isolate lifecycle outcomes.

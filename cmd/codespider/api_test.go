@@ -101,6 +101,39 @@ func TestReviewsAPIHeadSHAFilterIsExact(t *testing.T) {
 	}
 }
 
+func TestReviewsAPICombinesLifecycleFilters(t *testing.T) {
+	reviews, err := store.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	records := []store.RunRecord{
+		{PRKey: "team/api#12", HeadSHA: "sha-a", Status: "failed", Stage: "review", Reason: "model_timeout"},
+		{PRKey: "team/api#12", HeadSHA: "sha-b", Status: "failed", Stage: "review", Reason: "provider_error"},
+		{PRKey: "team/api#12", HeadSHA: "sha-c", Status: "failed", Stage: "publish", Reason: "model_timeout"},
+	}
+	for _, record := range records {
+		if err := reviews.RecordRun(record); err != nil {
+			t.Fatal(err)
+		}
+	}
+	mux := http.NewServeMux()
+	registerOperationsAPI(mux, "test-token", apiDeps{store: reviews})
+	req := httptest.NewRequest(http.MethodGet, "/api/reviews?repo=team%2Fapi&pr=12&stage=REVIEW&reason=model_timeout", nil)
+	req.Header.Set("Authorization", "Bearer test-token")
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, req)
+	var response struct {
+		Total int               `json:"total"`
+		Items []store.RunRecord `json:"items"`
+	}
+	if rec.Code != http.StatusOK || json.Unmarshal(rec.Body.Bytes(), &response) != nil {
+		t.Fatalf("status=%d body=%q", rec.Code, rec.Body.String())
+	}
+	if response.Total != 1 || len(response.Items) != 1 || response.Items[0].HeadSHA != "sha-a" {
+		t.Fatalf("combined lifecycle filters result=%+v total=%d", response.Items, response.Total)
+	}
+}
+
 func TestHandleDryRunRejectsOversizedRequests(t *testing.T) {
 	for _, tc := range []struct {
 		name string
