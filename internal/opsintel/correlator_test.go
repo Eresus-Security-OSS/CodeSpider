@@ -7,6 +7,45 @@ import (
 	"testing"
 )
 
+func TestCorrelatorMatchesPathBoundariesWithLLMSharing(t *testing.T) {
+	tests := []struct {
+		name       string
+		prefix     string
+		changed    string
+		wantMatch  bool
+	}{
+		{name: "sibling prefix is not a match", prefix: "pkg/db", changed: "pkg/dbbackup/store.go"},
+		{name: "exact file", prefix: "pkg/db", changed: "pkg/db", wantMatch: true},
+		{name: "rooted path", prefix: "pkg/db", changed: "pkg/db/file.go", wantMatch: true},
+		{name: "nested descendant", prefix: "pkg/db", changed: "pkg/db/migrations/001.sql", wantMatch: true},
+		{name: "trailing slash prefix", prefix: "pkg/db/", changed: "pkg/db/store.go", wantMatch: true},
+		{name: "empty prefix matches globally", prefix: "", changed: "pkg/other/file.go", wantMatch: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			c := &Correlator{
+				signals:         []Signal{{Source: "sentry", PathPrefix: tt.prefix, Summary: "failure"}},
+				allowLLMSharing: true,
+			}
+			changedPaths := []string{tt.changed}
+			annotations, prompt := c.Correlate("acme/api", changedPaths)
+			if (len(annotations) == 1) != tt.wantMatch {
+				t.Fatalf("match = %t, want %t; annotations: %+v", len(annotations) == 1, tt.wantMatch, annotations)
+			}
+			if tt.wantMatch {
+				if !strings.Contains(prompt, "[sentry]") || !strings.Contains(prompt, tt.changed) {
+					t.Fatalf("expected matched path in opt-in prompt, got %q", prompt)
+				}
+			} else if prompt != "" {
+				t.Fatalf("expected no prompt for sibling prefix, got %q", prompt)
+			}
+			if changedPaths[0] != tt.changed {
+				t.Fatalf("Correlate modified caller-owned path: got %q, want %q", changedPaths[0], tt.changed)
+			}
+		})
+	}
+}
+
 func TestCorrelatorRedactsAndGatesLLMSharing(t *testing.T) {
 	p := filepath.Join(t.TempDir(), "telemetry.json")
 	raw := `[{"source":"sentry","repo":"acme/api","path_prefix":"internal/auth","metric":"exception","summary":"panic with Bearer ghp_1234567890abcdef1234"}]`
