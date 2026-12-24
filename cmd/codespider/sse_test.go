@@ -55,6 +55,45 @@ func (w *sseTestWriter) String() string {
 	return w.body.String()
 }
 
+type deadlineSSEWriter struct {
+	*sseTestWriter
+	deadline time.Time
+	err      error
+}
+
+func (w *deadlineSSEWriter) SetWriteDeadline(deadline time.Time) error {
+	w.deadline = deadline
+	return w.err
+}
+
+func TestServeSSEBoundsNetworkWrites(t *testing.T) {
+	broker := events.NewBroker(1)
+	broker.Publish(events.Event{Type: "snapshot", Message: "one"})
+	writer := &deadlineSSEWriter{sseTestWriter: newSSETestWriter(nil)}
+	req := httptest.NewRequest("GET", "/events?once=1", nil)
+
+	serveSSEWithHeartbeat(writer, req, broker, make(chan time.Time))
+
+	if writer.deadline.Before(time.Now()) || writer.deadline.After(time.Now().Add(sseWriteTimeout)) {
+		t.Fatalf("write deadline not bounded: %v", writer.deadline)
+	}
+	if !strings.Contains(writer.String(), `"type":"snapshot"`) {
+		t.Fatalf("snapshot event not written: %q", writer.String())
+	}
+}
+
+func TestServeSSEStopsWhenSettingWriteDeadlineFails(t *testing.T) {
+	broker := events.NewBroker(1)
+	broker.Publish(events.Event{Type: "snapshot", Message: "one"})
+	writer := &deadlineSSEWriter{sseTestWriter: newSSETestWriter(nil), err: context.Canceled}
+	req := httptest.NewRequest("GET", "/events?once=1", nil)
+
+	serveSSEWithHeartbeat(writer, req, broker, make(chan time.Time))
+
+	if got := writer.String(); got != "" {
+		t.Fatalf("event was written after setting deadline failed: %q", got)
+	}
+}
 func TestServeSSEStopsAfterReplayWriteFailure(t *testing.T) {
 	broker := events.NewBroker(1)
 	broker.Publish(events.Event{Type: "replay", Message: "will fail"})

@@ -611,7 +611,13 @@ func serveSSEWithHeartbeat(w http.ResponseWriter, r *http.Request, broker *event
 	}
 }
 
+const sseWriteTimeout = 10 * time.Second
+
 func writeSSEFrame(w http.ResponseWriter, frame string) bool {
+	controller := http.NewResponseController(w)
+	if err := controller.SetWriteDeadline(time.Now().Add(sseWriteTimeout)); err != nil && !errors.Is(err, http.ErrNotSupported) {
+		return false
+	}
 	n, err := io.WriteString(w, frame)
 	return err == nil && n == len(frame)
 }
