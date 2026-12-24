@@ -66,6 +66,59 @@ func (w *deadlineSSEWriter) SetWriteDeadline(deadline time.Time) error {
 	return w.err
 }
 
+func TestServeSSEPRKeyFilterCoversReplayAndLive(t *testing.T) {
+	broker := events.NewBroker(4)
+	broker.Publish(events.Event{PRKey: "repo#7", Type: "replay-match", Message: "keep"})
+	broker.Publish(events.Event{PRKey: "repo#8", Type: "replay-other", Message: "drop"})
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	writer := newSSETestWriter(func(flush int) {
+		switch flush {
+		case 1:
+			broker.Publish(events.Event{PRKey: "repo#7", Type: "live-match", Message: "keep"})
+			broker.Publish(events.Event{PRKey: "repo#70", Type: "live-prefix", Message: "drop"})
+		case 2:
+			cancel()
+		}
+	})
+	req := httptest.NewRequest("GET", "/events?pr_key=repo%237", nil).WithContext(ctx)
+	done := make(chan struct{})
+	go func() {
+		serveSSEWithHeartbeat(writer, req, broker, make(chan time.Time))
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		cancel()
+		<-done
+		t.Fatal("timed out waiting for filtered live events")
+	}
+	body := writer.String()
+	if !strings.Contains(body, `"type":"replay-match"`) || !strings.Contains(body, `"type":"live-match"`) {
+		t.Fatalf("matching replay/live events missing: %q", body)
+	}
+	for _, excluded := range []string{`"type":"replay-other"`, `"type":"live-prefix"`} {
+		if strings.Contains(body, excluded) {
+			t.Fatalf("nonmatching PR event leaked: %q", body)
+		}
+	}
+}
+
+func TestServeSSEOncePRKeyFilterIsExact(t *testing.T) {
+	broker := events.NewBroker(3)
+	broker.Publish(events.Event{PRKey: "repo#7", Type: "match"})
+	broker.Publish(events.Event{PRKey: "repo#70", Type: "prefix"})
+	writer := newSSETestWriter(nil)
+	req := httptest.NewRequest("GET", "/events?once=1&pr_key=repo%237", nil)
+
+	serveSSEWithHeartbeat(writer, req, broker, make(chan time.Time))
+
+	body := writer.String()
+	if !strings.Contains(body, `"type":"match"`) || strings.Contains(body, `"type":"prefix"`) {
+		t.Fatalf("once snapshot did not apply exact PR-key filter: %q", body)
+	}
+}
 func TestServeSSEBoundsNetworkWrites(t *testing.T) {
 	broker := events.NewBroker(1)
 	broker.Publish(events.Event{Type: "snapshot", Message: "one"})

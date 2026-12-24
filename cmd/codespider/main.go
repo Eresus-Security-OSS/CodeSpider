@@ -571,8 +571,12 @@ func serveSSEWithHeartbeat(w http.ResponseWriter, r *http.Request, broker *event
 		return
 	}
 
+	prKey := r.URL.Query().Get("pr_key")
 	if r.URL.Query().Get("once") == "1" {
 		for _, ev := range broker.Recent() {
+			if prKey != "" && ev.PRKey != prKey {
+				continue
+			}
 			if b, err := json.Marshal(ev); err == nil && !writeSSEFrame(w, fmt.Sprintf("data: %s\n\n", b)) {
 				return
 			}
@@ -583,6 +587,9 @@ func serveSSEWithHeartbeat(w http.ResponseWriter, r *http.Request, broker *event
 
 	history, ch := broker.SubscribeWithHistory(r.Context())
 	for _, ev := range history {
+		if prKey != "" && ev.PRKey != prKey {
+			continue
+		}
 		if b, err := json.Marshal(ev); err == nil && !writeSSEFrame(w, fmt.Sprintf("data: %s\n\n", b)) {
 			return
 		}
@@ -600,6 +607,9 @@ func serveSSEWithHeartbeat(w http.ResponseWriter, r *http.Request, broker *event
 		case ev, open := <-ch:
 			if !open {
 				return
+			}
+			if prKey != "" && ev.PRKey != prKey {
+				continue
 			}
 			if b, err := json.Marshal(ev); err == nil {
 				if !writeSSEFrame(w, fmt.Sprintf("data: %s\n\n", b)) {
