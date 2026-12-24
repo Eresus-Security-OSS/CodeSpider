@@ -210,7 +210,10 @@ endpoint validation and model requests. `-local-only` checks that the configured
 `agent.default_skills` entry can be loaded from `agent.skills_dir`. Local-only
 does not make network calls or modify files. Failures intentionally omit local
 paths and credential values. Successful read-only checks do not prove write or
-posting permission.
+posting permission. The JSON forge check's `permission` is `granted`, `denied`,
+or `unknown`; a failed lookup also reports `unknown`. An omitted forge
+permission is not treated as denial. The report uses generic error messages
+and never includes credential values or local paths.
 
 ## Updating CodeSpider
 

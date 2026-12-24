@@ -82,6 +82,43 @@ func TestDoctorModelOnlyDoesNotNeedForgeSelection(t *testing.T) {
 	}
 }
 
+func TestDoctorPermissionIsExplicitlyDeniedOrUnknown(t *testing.T) {
+	for _, tc := range []struct {
+		name, response, wantPermission, wantStatus string
+		code                                       int
+	}{
+		{"denied", `{"full_name":"team/invoices","permissions":{"push":false}}`, "denied", "ok", 0},
+		{"unknown", `{"full_name":"team/invoices","permissions":{}}`, "unknown", "ok", 0},
+		{"lookup-failed", "", "unknown", "failed", 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			mux := http.NewServeMux()
+			mux.HandleFunc("GET /api/v1/repos/team/invoices", func(w http.ResponseWriter, _ *http.Request) {
+				if tc.name == "lookup-failed" {
+					http.Error(w, "denied", http.StatusForbidden)
+					return
+				}
+				fmt.Fprint(w, tc.response)
+			})
+			srv := httptest.NewServer(mux)
+			defer srv.Close()
+			cfg := filepath.Join(t.TempDir(), "codespider.yaml")
+			data := fmt.Sprintf("gitea:\n  base_url: %s\n  token: fixture-secret\n  repos: [team/invoices]\n", srv.URL)
+			if err := os.WriteFile(cfg, []byte(data), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			var out, stderr bytes.Buffer
+			if code := runDoctorCLI([]string{"-f", cfg, "-forge-only", "-json"}, &out, &stderr); code != tc.code {
+				t.Fatalf("exit=%d want=%d output=%s stderr=%s", code, tc.code, out.String(), stderr.String())
+			}
+			var report doctorReport
+			if err := json.Unmarshal(out.Bytes(), &report); err != nil || len(report.Checks) < 2 || report.Checks[1].Permission != tc.wantPermission || report.Status != tc.wantStatus || strings.Contains(out.String(), "fixture-secret") {
+				t.Fatalf("unexpected report %s (%v)", out.String(), err)
+			}
+		})
+	}
+}
+
 func TestDoctorLocalOnlyChecksDataAndSkillsOffline(t *testing.T) {
 	root := t.TempDir()
 	dataDir := filepath.Join(root, "state")
@@ -151,7 +188,7 @@ func TestDoctorForgeOnlySkipsModelAndModelURL(t *testing.T) {
 
 func TestDoctorJSONConfigOnlyReport(t *testing.T) {
 	cfg := filepath.Join(t.TempDir(), "codespider.yaml")
-	data := "gitea:\\n  base_url: http://127.0.0.1:3000\\n  token: fixture-secret\\n  repos: [team/invoices]\\nllm:\\n  base_url: http://127.0.0.1:4000/v1\\n  api_key: fixture-key\\n  model: reviewer\\n"
+	data := "gitea:\n  base_url: http://127.0.0.1:3000\n  token: fixture-secret\n  repos: [team/invoices]\nllm:\n  base_url: http://127.0.0.1:4000/v1\n  api_key: fixture-key\n  model: reviewer\n"
 	if err := os.WriteFile(cfg, []byte(data), 0o600); err != nil {
 		t.Fatal(err)
 	}
