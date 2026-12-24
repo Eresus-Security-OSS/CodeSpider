@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -76,6 +77,32 @@ func TestCheckDevBuildMakesNoRequest(t *testing.T) {
 	}
 	if hits.Load() != 0 {
 		t.Fatalf("dev builds must not call the network, got %d requests", hits.Load())
+	}
+}
+
+func TestCheckRejectsOversizedPayloadEvenWhenJSONIsValid(t *testing.T) {
+	var hits atomic.Int32
+	body := `[{"name":"v1.2.3"}]` + strings.Repeat(" ", maxResponseBytes)
+	c := tagServer(t, body, http.StatusOK, &hits)
+
+	st, err := c.Check(context.Background(), "v1.0.0")
+	if err == nil || st.UpdateAvailable || st.Error == "" {
+		t.Fatalf("expected oversized response error status, got %+v err=%v", st, err)
+	}
+	if hits.Load() != 1 {
+		t.Fatalf("expected one request, got %d", hits.Load())
+	}
+}
+
+func TestCheckAcceptsResponseAtLimit(t *testing.T) {
+	var hits atomic.Int32
+	prefix := `[{"name":"v1.2.3"}]`
+	body := prefix + strings.Repeat(" ", maxResponseBytes-len(prefix))
+	c := tagServer(t, body, http.StatusOK, &hits)
+
+	st, err := c.Check(context.Background(), "v1.0.0")
+	if err != nil || st.Latest != "v1.2.3" || !st.UpdateAvailable {
+		t.Fatalf("expected the maximum-sized response to be accepted, got %+v err=%v", st, err)
 	}
 }
 
