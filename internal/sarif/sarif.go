@@ -4,6 +4,7 @@ package sarif
 import (
 	"encoding/json"
 	"net/url"
+	"sort"
 
 	"github.com/Eresus-Security-OSS/CodeSpider/internal/evidence"
 	"github.com/Eresus-Security-OSS/CodeSpider/internal/security"
@@ -25,8 +26,8 @@ type tool struct {
 }
 
 type driver struct {
-	Name           string             `json:"name"`
-	InformationURI string             `json:"informationUri"`
+	Name           string                `json:"name"`
+	InformationURI string                `json:"informationUri"`
 	Rules          []reportingDescriptor `json:"rules,omitempty"`
 }
 
@@ -91,14 +92,11 @@ func Marshal(findings []evidence.Finding, secrets []security.Finding) ([]byte, e
 		if start <= 0 {
 			start = f.EndLine
 		}
-		if start <= 0 {
-			start = 1
-		}
 		res := result{
-			RuleID:     ruleID,
-			RuleIndex:  addRule(ruleID),
-			Level:      sarifLevel(f.Severity),
-			Message:    message{Text: findingMessage(f.Title, f.Body, ruleID)},
+			RuleID:    ruleID,
+			RuleIndex: addRule(ruleID),
+			Level:     sarifLevel(f.Severity),
+			Message:   message{Text: findingMessage(f.Title, f.Body, ruleID)},
 			Properties: map[string]any{
 				"evidenceState":   f.State,
 				"evidence":        f.Evidence,
@@ -107,16 +105,15 @@ func Marshal(findings []evidence.Finding, secrets []security.Finding) ([]byte, e
 			},
 		}
 		if f.Path != "" {
-			end := f.EndLine
-			if end < start {
-				end = 0
+			physical := physicalLocation{ArtifactLocation: artifactLocation{URI: artifactURI(f.Path)}}
+			if start > 0 {
+				end := f.EndLine
+				if end < start {
+					end = 0
+				}
+				physical.Region = &region{StartLine: start, EndLine: end}
 			}
-			res.Locations = []location{{
-				PhysicalLocation: physicalLocation{
-					ArtifactLocation: artifactLocation{URI: artifactURI(f.Path)},
-					Region:           &region{StartLine: start, EndLine: end},
-				},
-			}}
+			res.Locations = []location{{PhysicalLocation: physical}}
 		}
 		if f.Fingerprint != "" {
 			res.PartialFingerprints = map[string]string{"codespider/v1": f.Fingerprint}
@@ -126,14 +123,11 @@ func Marshal(findings []evidence.Finding, secrets []security.Finding) ([]byte, e
 
 	for _, s := range secrets {
 		line := int64(s.Line)
-		if line <= 0 {
-			line = 1
-		}
 		res := result{
 			RuleID:    "CS-SECRET-001",
 			RuleIndex: addRule("CS-SECRET-001"),
 			Level:     "error",
-			Message: message{Text: secretMessage(s)},
+			Message:   message{Text: secretMessage(s)},
 			Properties: map[string]any{
 				"evidenceState": evidence.StateStaticallySupported,
 				"inHistoryOnly": s.InHistoryOnly,
@@ -141,14 +135,21 @@ func Marshal(findings []evidence.Finding, secrets []security.Finding) ([]byte, e
 			},
 		}
 		if s.File != "" {
-			res.Locations = []location{{
-				PhysicalLocation: physicalLocation{
-					ArtifactLocation: artifactLocation{URI: artifactURI(s.File)},
-					Region:           &region{StartLine: line},
-				},
-			}}
+			physical := physicalLocation{ArtifactLocation: artifactLocation{URI: artifactURI(s.File)}}
+			if line > 0 {
+				physical.Region = &region{StartLine: line}
+			}
+			res.Locations = []location{{PhysicalLocation: physical}}
 		}
 		results = append(results, res)
+	}
+
+	sort.Strings(ruleIDs)
+	for index, id := range ruleIDs {
+		ruleIndexes[id] = index
+	}
+	for index := range results {
+		results[index].RuleIndex = ruleIndexes[results[index].RuleID]
 	}
 
 	doc := logDoc{

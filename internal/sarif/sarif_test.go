@@ -15,6 +15,7 @@ func TestMarshalSARIFLocationURIsAndRanges(t *testing.T) {
 		{RuleID: "hash", Path: "src/a#b.go", StartLine: 4, EndLine: 4},
 		{RuleID: "percent", Path: "src/100%.go", StartLine: 5, EndLine: 6},
 		{RuleID: "unicode", Path: "src/café.go", StartLine: 6, EndLine: 8},
+		{RuleID: "colon", Path: "C:repo/file.go", StartLine: 7, EndLine: 7},
 		{RuleID: "bad-range", Path: "src/range.go", StartLine: 9, EndLine: 7},
 		{RuleID: "valid-range", Path: "src/valid.go", StartLine: 10, EndLine: 12},
 		{RuleID: "pathless", StartLine: 2, EndLine: 3},
@@ -53,9 +54,10 @@ func TestMarshalSARIFLocationURIsAndRanges(t *testing.T) {
 		1: "src/a%23b.go",
 		2: "src/100%25.go",
 		3: "src/caf%C3%A9.go",
-		4: "src/range.go",
-		5: "src/valid.go",
-		8: "src/secret%20key",
+		4: "./C:repo/file.go",
+		5: "src/range.go",
+		6: "src/valid.go",
+		9: "src/secret%20key",
 	}
 	for i, got := range results {
 		wantURI, hasLocation := wantURIs[i]
@@ -101,7 +103,7 @@ func TestMarshalSARIFMessagesNeverEmpty(t *testing.T) {
 	var doc struct {
 		Runs []struct {
 			Results []struct {
-				RuleID string `json:"ruleId"`
+				RuleID  string `json:"ruleId"`
 				Message struct {
 					Text string `json:"text"`
 				} `json:"message"`
@@ -112,13 +114,45 @@ func TestMarshalSARIFMessagesNeverEmpty(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := map[string]string{
-		"CS-EMPTY": "CodeSpider finding (CS-EMPTY)",
-		"CS-TITLE": "Title is fallback",
+		"CS-EMPTY":      "CodeSpider finding (CS-EMPTY)",
+		"CS-TITLE":      "Title is fallback",
 		"CS-SECRET-001": "Secret detected in commit history",
 	}
 	for _, result := range doc.Runs[0].Results {
 		if result.Message.Text != want[result.RuleID] {
 			t.Errorf("%s message = %q, want %q", result.RuleID, result.Message.Text, want[result.RuleID])
+		}
+	}
+}
+
+func TestMarshalSARIFKnownPathWithoutLineOmitsRegion(t *testing.T) {
+	raw, err := Marshal([]evidence.Finding{{RuleID: "CS-NOLINE", Path: "src/unknown.go"}}, []security.Finding{{File: "src/secret.go", Kind: "key"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc struct {
+		Runs []struct {
+			Results []struct {
+				RuleID    string `json:"ruleId"`
+				Locations []struct {
+					PhysicalLocation struct {
+						ArtifactLocation struct {
+							URI string `json:"uri"`
+						} `json:"artifactLocation"`
+						Region *struct {
+							StartLine int64 `json:"startLine"`
+						} `json:"region"`
+					} `json:"physicalLocation"`
+				} `json:"locations"`
+			} `json:"results"`
+		} `json:"runs"`
+	}
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		t.Fatal(err)
+	}
+	for _, result := range doc.Runs[0].Results {
+		if len(result.Locations) != 1 || result.Locations[0].PhysicalLocation.Region != nil {
+			t.Errorf("%s should have a URI without an invented region: %+v", result.RuleID, result.Locations)
 		}
 	}
 }
@@ -137,7 +171,7 @@ func TestMarshalSARIFReportingDescriptors(t *testing.T) {
 			Tool struct {
 				Driver struct {
 					Rules []struct {
-						ID string `json:"id"`
+						ID               string `json:"id"`
 						ShortDescription struct {
 							Text string `json:"text"`
 						} `json:"shortDescription"`
@@ -145,8 +179,8 @@ func TestMarshalSARIFReportingDescriptors(t *testing.T) {
 				} `json:"driver"`
 			} `json:"tool"`
 			Results []struct {
-				RuleID string `json:"ruleId"`
-				RuleIndex int `json:"ruleIndex"`
+				RuleID    string `json:"ruleId"`
+				RuleIndex int    `json:"ruleIndex"`
 			} `json:"results"`
 		} `json:"runs"`
 	}
@@ -154,7 +188,7 @@ func TestMarshalSARIFReportingDescriptors(t *testing.T) {
 		t.Fatal(err)
 	}
 	rules := doc.Runs[0].Tool.Driver.Rules
-	if len(rules) != 3 || rules[0].ID != "CS-B" || rules[1].ID != "CS-A" || rules[2].ID != "CS-SECRET-001" {
+	if len(rules) != 3 || rules[0].ID != "CS-A" || rules[1].ID != "CS-B" || rules[2].ID != "CS-SECRET-001" {
 		t.Fatalf("rules = %+v", rules)
 	}
 	for i, result := range doc.Runs[0].Results {
