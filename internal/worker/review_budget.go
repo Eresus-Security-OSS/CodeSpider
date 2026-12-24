@@ -108,13 +108,11 @@ func validBudgetRecord(rec reviewBudgetRecord) bool {
 func canonicalBudgetRepo(repo string) string { return strings.ToLower(strings.TrimSpace(repo)) }
 func utcBudgetDay(t time.Time) string        { return t.UTC().Format("2006-01-02") }
 
-func (b *reviewBudget) rotateLocked(now time.Time) error {
+func (b *reviewBudget) rotateLocked(now time.Time) {
 	day := utcBudgetDay(now)
-	if day == b.day {
-		return nil
+	if day != b.day {
+		b.day, b.repos = day, make(map[string]reviewBudgetUsage)
 	}
-	b.day, b.repos = day, make(map[string]reviewBudgetUsage)
-	return b.persistLocked()
 }
 
 func (b *reviewBudget) begin(repo string) (budgetReservation, bool) {
@@ -127,7 +125,8 @@ func (b *reviewBudget) begin(repo string) (budgetReservation, bool) {
 	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	if b.rotateLocked(time.Now()) != nil || b.blockedLocked(repo) {
+	b.rotateLocked(time.Now())
+	if b.blockedLocked(repo) {
 		return budgetReservation{}, false
 	}
 	b.inFlight[repo] = true
@@ -140,9 +139,7 @@ func (b *reviewBudget) blocked(repo string) bool {
 	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	if b.rotateLocked(time.Now()) != nil {
-		return true
-	}
+	b.rotateLocked(time.Now())
 	return b.blockedLocked(canonicalBudgetRepo(repo))
 }
 
@@ -152,16 +149,18 @@ func (b *reviewBudget) blockedLocked(repo string) bool {
 }
 
 func (b *reviewBudget) finish(res budgetReservation, tokens int, duration time.Duration) error {
+	return b.finishAt(res, tokens, duration, time.Now())
+}
+
+func (b *reviewBudget) finishAt(res budgetReservation, tokens int, duration time.Duration, completedAt time.Time) error {
 	if b == nil {
 		return nil
 	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	delete(b.inFlight, res.repo)
-	if err := b.rotateLocked(time.Now()); err != nil {
-		return err
-	}
-	if res.repo == "" || res.day != b.day {
+	b.rotateLocked(completedAt)
+	if res.repo == "" {
 		return nil
 	}
 	if tokens < 0 {
@@ -169,6 +168,18 @@ func (b *reviewBudget) finish(res budgetReservation, tokens int, duration time.D
 	}
 	if duration < 0 {
 		duration = 0
+	}
+	dayStart, err := time.Parse("2006-01-02", b.day)
+	if err != nil {
+		return err
+	}
+	dayStart = dayStart.UTC()
+	startedAt := completedAt.Add(-duration)
+	if startedAt.Before(dayStart) {
+		duration = completedAt.Sub(dayStart)
+		if duration < 0 {
+			duration = 0
+		}
 	}
 	usage := b.repos[res.repo]
 	usage.TokensUsed = saturatingAdd(usage.TokensUsed, int64(tokens))
@@ -220,9 +231,7 @@ func (p *Pool) BudgetStatus() ReviewBudgetStatus {
 	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	if b.rotateLocked(time.Now()) != nil {
-		return ReviewBudgetStatus{Enabled: true, TokenLimit: b.tokenLimit, DurationLimitMs: b.durationLimit.Milliseconds(), Day: b.day}
-	}
+	b.rotateLocked(time.Now())
 	var tokens, durationMs int64
 	repos := make(map[string]reviewBudgetUsage, len(b.repos))
 	for repo, usage := range b.repos {

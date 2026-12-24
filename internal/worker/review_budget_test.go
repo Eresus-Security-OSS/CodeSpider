@@ -40,6 +40,65 @@ func TestReviewBudgetPersistsAndBlocksUntilDailyReset(t *testing.T) {
 	}
 }
 
+func TestReviewBudgetFinishAtCreditsCompletionDayAndOverlappingDuration(t *testing.T) {
+	dir := t.TempDir()
+	p := &Pool{}
+	if err := p.openReviewBudget(dir, 100, time.Minute); err != nil {
+		t.Fatal(err)
+	}
+	res, ok := p.budget.begin("owner/repo")
+	if !ok {
+		t.Fatal("review was not admitted")
+	}
+
+	completedAt := time.Now().UTC().Truncate(24 * time.Hour).Add(1500 * time.Millisecond)
+	res.day = utcBudgetDay(completedAt.AddDate(0, 0, -1))
+	p.budget.mu.Lock()
+	p.budget.day = res.day
+	p.budget.repos = map[string]reviewBudgetUsage{"owner/repo": {TokensUsed: 80, DurationUsedMs: 90_000}}
+	p.budget.mu.Unlock()
+	if err := p.budget.finishAt(res, 42, 3500*time.Millisecond, completedAt); err != nil {
+		t.Fatal(err)
+	}
+	status := p.BudgetStatus()
+	if status.Day != utcBudgetDay(completedAt) || status.TokensUsed != 42 || status.DurationUsedMs != 1500 {
+		t.Fatalf("completion-day usage = %#v", status)
+	}
+
+	restarted := &Pool{}
+	if err := restarted.openReviewBudget(dir, 100, time.Minute); err != nil {
+		t.Fatal(err)
+	}
+	restored := restarted.BudgetStatus()
+	if restored.Day != status.Day || restored.TokensUsed != 42 || restored.DurationUsedMs != 1500 {
+		t.Fatalf("restored completion-day usage = %#v", restored)
+	}
+}
+
+func TestReviewBudgetIgnoresOldDayRecordOnRestore(t *testing.T) {
+	dir := t.TempDir()
+	yesterday := utcBudgetDay(time.Now().UTC().AddDate(0, 0, -1))
+	record, err := json.Marshal(reviewBudgetRecord{
+		Day: yesterday,
+		Repos: map[string]reviewBudgetUsage{
+			"owner/repo": {TokensUsed: 9, DurationUsedMs: 700},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "review-budget.json"), record, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	p := &Pool{}
+	if err := p.openReviewBudget(dir, 100, time.Minute); err != nil {
+		t.Fatal(err)
+	}
+	if status := p.BudgetStatus(); status.TokensUsed != 0 || status.DurationUsedMs != 0 {
+		t.Fatalf("old-day usage restored: %#v", status)
+	}
+}
+
 func TestReviewBudgetAccountsFailedUsageAndReleasesPermit(t *testing.T) {
 	p := &Pool{}
 	if err := p.openReviewBudget(t.TempDir(), 50, time.Minute); err != nil {
