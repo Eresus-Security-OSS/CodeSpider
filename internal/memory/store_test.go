@@ -2,6 +2,7 @@ package memory
 
 import (
 	"errors"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -9,6 +10,35 @@ import (
 	"github.com/Eresus-Security-OSS/CodeSpider/internal/evidence"
 )
 
+func TestWriteSnapshotFailurePreservesExistingTarget(t *testing.T) {
+	dir := t.TempDir()
+	target := dir + "/memory.json"
+	if err := os.Mkdir(target, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	sentinel := target + "/sentinel"
+	if err := os.WriteFile(sentinel, []byte("old"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := writeSnapshot(target, []byte("new")); err == nil {
+		t.Fatal("writeSnapshot succeeded when rename target was a directory")
+	}
+	got, err := os.ReadFile(sentinel)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(got) != "old" {
+		t.Fatalf("existing target data = %q, want old", got)
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 1 || entries[0].Name() != "memory.json" {
+		t.Fatalf("temporary file was not removed after failure: %v", entries)
+	}
+}
 func TestRelevantContextIncidentPathPrefixBoundaries(t *testing.T) {
 	st, err := Open(t.TempDir())
 	if err != nil {
@@ -25,10 +55,10 @@ func TestRelevantContextIncidentPathPrefixBoundaries(t *testing.T) {
 	}
 
 	tests := []struct {
-		name       string
-		changed    string
-		wantDB     bool
-		wantEmpty  bool
+		name      string
+		changed   string
+		wantDB    bool
+		wantEmpty bool
 	}{
 		{name: "sibling prefix is unrelated", changed: "pkg/dbbackup/file.go", wantEmpty: true},
 		{name: "descendant matches", changed: "pkg/db/query.go", wantDB: true, wantEmpty: true},
