@@ -1,6 +1,10 @@
 package worker
 
 import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -8,6 +12,8 @@ import (
 	"time"
 
 	"github.com/Eresus-Security-OSS/CodeSpider/internal/gitea"
+	"github.com/Eresus-Security-OSS/CodeSpider/internal/metrics"
+	"github.com/Eresus-Security-OSS/CodeSpider/internal/store"
 )
 
 func TestDeadLetterStorePersistsOnlySafeReviewIdentity(t *testing.T) {
@@ -50,6 +56,65 @@ func TestDeadLetterStorePersistsOnlySafeReviewIdentity(t *testing.T) {
 	}
 	if _, err := os.Stat(paths[0]); !os.IsNotExist(err) {
 		t.Fatalf("dead-letter file still exists: %v", err)
+	}
+}
+
+func TestRequeueDeadLetterPreservesForkAndRefreshesLiveHead(t *testing.T) {
+	pr := gitea.PullRequest{
+		Number: 7,
+		State:  "open",
+		Title:  "Update API",
+		User:   gitea.User{Username: "contributor"},
+		Base: gitea.BranchRef{
+			Ref:  "main",
+			Repo: gitea.Repository{ID: 1, FullName: "acme/api", CloneURL: "https://gitea.local/acme/api.git"},
+		},
+		Head: gitea.BranchRef{
+			Ref:  "change",
+			SHA:  "deadbeef",
+			Repo: gitea.Repository{ID: 2, FullName: "contributor/api"},
+		},
+	}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(pr)
+	}))
+	defer server.Close()
+
+	st, err := store.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	pool := NewPool(Config{Gitea: gitea.NewClient(server.URL, "test-token"), Store: st, Metrics: metrics.NewCollector()})
+	if err := pool.openDeadLetters(t.TempDir()); err != nil {
+		t.Fatal(err)
+	}
+	dead := gitea.ReviewTrigger{Kind: "pr_review", Owner: "acme", Repo: "api", PRNumber: 7, HeadSHA: "deadbeef"}
+	if err := pool.rememberExhausted(dead); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := pool.RequeueDeadLetter(context.Background(), "acme", "api", 7, "deadbeef"); err != nil {
+		t.Fatalf("requeue failed: %v", err)
+	}
+	job, ok := pool.dequeue(context.Background())
+	if !ok {
+		t.Fatal("requeued review was not available")
+	}
+	if !job.recovered || !job.IsFork {
+		t.Fatalf("requeued review lost refresh or fork metadata: %+v", job)
+	}
+
+	pr.Head.SHA = "changed-head"
+	ready, err := pool.refreshRecoveredReview(context.Background(), &job.ReviewTrigger)
+	if err != nil {
+		t.Fatalf("refresh failed: %v", err)
+	}
+	if ready {
+		t.Fatal("review remained eligible after live head changed")
+	}
+	if got := pool.QueueDepth(); got != 0 {
+		t.Fatalf("changed-head replay unexpectedly queued another review: depth=%d", got)
 	}
 }
 
