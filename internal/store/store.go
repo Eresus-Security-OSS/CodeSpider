@@ -186,6 +186,7 @@ type RunFilter struct {
 	Status    string
 	Repo      string
 	ExactRepo bool
+	PRNumber  int
 }
 
 // ListRuns returns newest-first paginated run records matching optional status and
@@ -217,7 +218,11 @@ func (s *Store) ListRunsFiltered(offset, limit int, filter RunFilter) ([]RunReco
 		if filter.Repo != "" {
 			repoKey := strings.ToLower(r.PRKey)
 			queryRepo := strings.ToLower(filter.Repo)
-			if filter.ExactRepo {
+			if filter.PRNumber > 0 {
+				if repoKey != fmt.Sprintf("%s#%d", queryRepo, filter.PRNumber) {
+					continue
+				}
+			} else if filter.ExactRepo {
 				if !strings.HasPrefix(repoKey, queryRepo+"#") {
 					continue
 				}

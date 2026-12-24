@@ -42,8 +42,17 @@ func registerOperationsAPI(mux *http.ServeMux, adminToken string, deps apiDeps) 
 		}
 		status := strings.TrimSpace(r.URL.Query().Get("status"))
 		repo := strings.TrimSpace(r.URL.Query().Get("repo"))
+		prNumber := 0
+		if rawPR := strings.TrimSpace(r.URL.Query().Get("pr")); rawPR != "" {
+			parsedPR, err := strconv.Atoi(rawPR)
+			if err != nil || parsedPR < 1 || repo == "" {
+				http.Error(w, "pr must be a positive number and requires repo", http.StatusBadRequest)
+				return
+			}
+			prNumber = parsedPR
+		}
 		items, total := deps.store.ListRunsFiltered(offset, limit, store.RunFilter{
-			Status: status, Repo: repo, ExactRepo: r.URL.Query().Get("repo_exact") == "true",
+			Status: status, Repo: repo, ExactRepo: r.URL.Query().Get("repo_exact") == "true", PRNumber: prNumber,
 		})
 		if items == nil {
 			items = []store.RunRecord{}

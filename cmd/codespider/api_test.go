@@ -39,6 +39,40 @@ func TestReviewsAPIExactRepoFilter(t *testing.T) {
 	}
 }
 
+func TestReviewsAPIExactPRSelectorRequiresRepository(t *testing.T) {
+	reviews, err := store.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, key := range []string{"team/api#12", "team/api#123", "team/api-tools#12"} {
+		if err := reviews.RecordRun(store.RunRecord{PRKey: key, Status: "success"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	mux := http.NewServeMux()
+	registerOperationsAPI(mux, "test-token", apiDeps{store: reviews})
+	for _, tc := range []struct {
+		query string
+		code  int
+		want  string
+	}{
+		{query: "?repo=team%2Fapi&pr=12", code: http.StatusOK, want: "team/api#12"},
+		{query: "?pr=12", code: http.StatusBadRequest},
+		{query: "?repo=team%2Fapi&pr=12x", code: http.StatusBadRequest},
+	} {
+		req := httptest.NewRequest(http.MethodGet, "/api/reviews"+tc.query, nil)
+		req.Header.Set("Authorization", "Bearer test-token")
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, req)
+		if rec.Code != tc.code {
+			t.Fatalf("query=%q status=%d want=%d body=%q", tc.query, rec.Code, tc.code, rec.Body.String())
+		}
+		if tc.want != "" && !strings.Contains(rec.Body.String(), tc.want) {
+			t.Fatalf("query=%q body=%q missing %q", tc.query, rec.Body.String(), tc.want)
+		}
+	}
+}
+
 func TestHandleDryRunRejectsOversizedRequests(t *testing.T) {
 	for _, tc := range []struct {
 		name string
