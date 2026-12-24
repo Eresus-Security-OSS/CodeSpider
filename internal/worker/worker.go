@@ -275,6 +275,7 @@ func (p *Pool) ReconcileOnce(ctx context.Context, repos []string) int {
 
 	enqueued := 0
 	hadError := false
+	queueFull := false
 	for _, target := range targets {
 		if ctx.Err() != nil {
 			break
@@ -286,6 +287,9 @@ func (p *Pool) ReconcileOnce(ctx context.Context, repos []string) int {
 			continue
 		}
 		for _, pr := range prs {
+			if ctx.Err() != nil {
+				break
+			}
 			prKey := store.PRKey(target.owner, target.repo, pr.Number)
 			trigger := gitea.ReviewTrigger{
 				Kind:     "pr_review",
@@ -322,7 +326,9 @@ func (p *Pool) ReconcileOnce(ctx context.Context, repos []string) int {
 			}
 			added, err := p.enqueue(trigger)
 			if err != nil {
-				if !errors.Is(err, gitea.ErrReviewQueueFull) {
+				if errors.Is(err, gitea.ErrReviewQueueFull) {
+					queueFull = true
+				} else {
 					hadError = true
 				}
 				p.logger.Warn("reconciler failed to enqueue PR", "pr", prKey, "err", err)
@@ -331,6 +337,9 @@ func (p *Pool) ReconcileOnce(ctx context.Context, repos []string) int {
 			if added {
 				enqueued++
 			}
+		}
+		if queueFull {
+			break
 		}
 	}
 	p.metrics.RecordReconcile(!hadError)
