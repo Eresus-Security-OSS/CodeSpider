@@ -75,6 +75,26 @@ func TestStorePersistenceAndQueries(t *testing.T) {
 	}
 }
 
+func TestListRunsExactRepoPreservesLegacySubstring(t *testing.T) {
+	st, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, key := range []string{"team/api#1", "team/api-tools#2", "other/api#3"} {
+		if err := st.RecordRun(RunRecord{PRKey: key, Status: "success"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	legacy, legacyTotal := st.ListRuns(0, 10, "", "team/api")
+	if legacyTotal != 2 || len(legacy) != 2 {
+		t.Fatalf("legacy substring result count=%d total=%d", len(legacy), legacyTotal)
+	}
+	exact, exactTotal := st.ListRunsFiltered(0, 10, RunFilter{Repo: "team/api", ExactRepo: true})
+	if exactTotal != 1 || len(exact) != 1 || exact[0].PRKey != "team/api#1" {
+		t.Fatalf("exact repo result=%+v total=%d", exact, exactTotal)
+	}
+}
+
 func TestSkippedRunDoesNotMarkCommitReviewed(t *testing.T) {
 	st, err := Open(t.TempDir())
 	if err != nil {

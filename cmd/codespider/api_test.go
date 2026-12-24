@@ -11,6 +11,34 @@ import (
 	"github.com/Eresus-Security-OSS/CodeSpider/internal/store"
 )
 
+func TestReviewsAPIExactRepoFilter(t *testing.T) {
+	reviews, err := store.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, key := range []string{"team/api#1", "team/api-tools#2"} {
+		if err := reviews.RecordRun(store.RunRecord{PRKey: key, Status: "success"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	mux := http.NewServeMux()
+	registerOperationsAPI(mux, "test-token", apiDeps{store: reviews})
+	req := httptest.NewRequest(http.MethodGet, "/api/reviews?repo=team%2Fapi&repo_exact=true", nil)
+	req.Header.Set("Authorization", "Bearer test-token")
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, req)
+	var response struct {
+		Total int               `json:"total"`
+		Items []store.RunRecord `json:"items"`
+	}
+	if rec.Code != http.StatusOK || json.Unmarshal(rec.Body.Bytes(), &response) != nil {
+		t.Fatalf("status=%d body=%q", rec.Code, rec.Body.String())
+	}
+	if response.Total != 1 || len(response.Items) != 1 || response.Items[0].PRKey != "team/api#1" {
+		t.Fatalf("exact repo result=%+v total=%d", response.Items, response.Total)
+	}
+}
+
 func TestHandleDryRunRejectsOversizedRequests(t *testing.T) {
 	for _, tc := range []struct {
 		name string
@@ -64,9 +92,9 @@ func TestReviewsAPIPaginationReportsEffectiveBounds(t *testing.T) {
 			}
 
 			var response struct {
-				Total  int                `json:"total"`
-				Offset int                `json:"offset"`
-				Limit  int                `json:"limit"`
+				Total  int               `json:"total"`
+				Offset int               `json:"offset"`
+				Limit  int               `json:"limit"`
 				Items  []store.RunRecord `json:"items"`
 			}
 			if err := json.Unmarshal(rec.Body.Bytes(), &response); err != nil {

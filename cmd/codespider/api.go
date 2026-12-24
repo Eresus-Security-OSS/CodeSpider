@@ -42,7 +42,9 @@ func registerOperationsAPI(mux *http.ServeMux, adminToken string, deps apiDeps) 
 		}
 		status := strings.TrimSpace(r.URL.Query().Get("status"))
 		repo := strings.TrimSpace(r.URL.Query().Get("repo"))
-		items, total := deps.store.ListRuns(offset, limit, status, repo)
+		items, total := deps.store.ListRunsFiltered(offset, limit, store.RunFilter{
+			Status: status, Repo: repo, ExactRepo: r.URL.Query().Get("repo_exact") == "true",
+		})
 		if items == nil {
 			items = []store.RunRecord{}
 		}
