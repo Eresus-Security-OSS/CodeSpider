@@ -185,33 +185,55 @@ func (p *Pool) isDeadLetter(t gitea.ReviewTrigger) bool {
 	return found
 }
 
-// ListDeadLetters returns the oldest exhausted automatic reviews, with a bounded result.
+// ListDeadLetters returns the first page of exhausted automatic reviews.
 func (p *Pool) ListDeadLetters() []DeadLetter {
+	items, _ := p.ListDeadLettersPage(0, maxDeadLetterList)
+	return items
+}
+
+// ListDeadLettersPage returns a bounded page in oldest-first order and the total
+// number of exhausted reviews, independent of the requested page.
+func (p *Pool) ListDeadLettersPage(offset, limit int) ([]DeadLetter, int) {
 	if p.deadLetters == nil {
-		return []DeadLetter{}
+		return []DeadLetter{}, 0
+	}
+	if offset < 0 {
+		offset = 0
+	}
+	if limit <= 0 || limit > maxDeadLetterList {
+		limit = maxDeadLetterList
 	}
 	p.deadLetters.mu.RLock()
-	out := make([]DeadLetter, 0, min(len(p.deadLetters.entries), maxDeadLetterList))
+	total := len(p.deadLetters.entries)
+	out := make([]DeadLetter, 0, total)
 	for _, item := range p.deadLetters.entries {
 		out = append(out, item)
 	}
 	p.deadLetters.mu.RUnlock()
 	sort.Slice(out, func(i, j int) bool {
-		if out[i].Exhausted.Equal(out[j].Exhausted) {
-			if out[i].Owner == out[j].Owner {
-				if out[i].Repo == out[j].Repo {
-					return out[i].PRNumber < out[j].PRNumber
-				}
-				return out[i].Repo < out[j].Repo
-			}
-			return out[i].Owner < out[j].Owner
+		a, b := out[i], out[j]
+		if !a.Exhausted.Equal(b.Exhausted) {
+			return a.Exhausted.Before(b.Exhausted)
 		}
-		return out[i].Exhausted.Before(out[j].Exhausted)
+		if a.Owner != b.Owner {
+			return a.Owner < b.Owner
+		}
+		if a.Repo != b.Repo {
+			return a.Repo < b.Repo
+		}
+		if a.PRNumber != b.PRNumber {
+			return a.PRNumber < b.PRNumber
+		}
+		return a.HeadSHA < b.HeadSHA
 	})
-	if len(out) > maxDeadLetterList {
-		out = out[:maxDeadLetterList]
+	if offset >= total {
+		return []DeadLetter{}, total
 	}
-	return out
+	end := total
+	if limit < total-offset {
+		end = offset + limit
+	}
+	return out[offset:end], total
 }
 
 // ErrDeadLetterIneligible indicates that a dead letter no longer qualifies for replay.

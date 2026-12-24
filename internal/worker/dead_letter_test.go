@@ -3,6 +3,7 @@ package worker
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -115,6 +116,32 @@ func TestRequeueDeadLetterPreservesForkAndRefreshesLiveHead(t *testing.T) {
 	}
 	if got := pool.QueueDepth(); got != 0 {
 		t.Fatalf("changed-head replay unexpectedly queued another review: depth=%d", got)
+	}
+}
+
+func TestListDeadLettersPageUsesStableSHAOrderAndTrueTotal(t *testing.T) {
+	exhausted := time.Date(2025, time.January, 2, 3, 4, 5, 0, time.UTC)
+	entries := make(map[reviewQueueKey]DeadLetter, maxDeadLetterList+2)
+	for i := maxDeadLetterList + 1; i >= 0; i-- {
+		sha := fmt.Sprintf("%05d", i)
+		item := DeadLetter{
+			Owner: "acme", Repo: "api", PRNumber: 7, HeadSHA: sha,
+			Exhausted: exhausted, Stage: reviewStageReview, Reason: reviewReasonRetriesExhausted,
+		}
+		entries[deadLetterKey(item)] = item
+	}
+	p := &Pool{deadLetters: &deadLetterStore{entries: entries}}
+
+	first, total := p.ListDeadLettersPage(0, maxDeadLetterList)
+	if total != maxDeadLetterList+2 || len(first) != maxDeadLetterList || first[0].HeadSHA != "00000" || first[len(first)-1].HeadSHA != "00999" {
+		t.Fatalf("first page: total=%d len=%d first=%q last=%q", total, len(first), first[0].HeadSHA, first[len(first)-1].HeadSHA)
+	}
+	second, secondTotal := p.ListDeadLettersPage(maxDeadLetterList, maxDeadLetterList)
+	if secondTotal != total || len(second) != 2 || second[0].HeadSHA != "01000" || second[1].HeadSHA != "01001" {
+		t.Fatalf("second page: total=%d items=%+v", secondTotal, second)
+	}
+	if got := p.ListDeadLetters(); len(got) != maxDeadLetterList {
+		t.Fatalf("legacy list size=%d, want %d", len(got), maxDeadLetterList)
 	}
 }
 
