@@ -46,10 +46,19 @@ func (p *Pool) StartOpsAlerts(ctx context.Context, webhookURL string, interval t
 				if currentDiskCount > diskCount {
 					diskCount = currentDiskCount
 					lastDiskFailure = time.Now()
-					p.updateOpsAlert(ctx, webhookURL, states, "disk_failure", true)
-				} else if !lastDiskFailure.IsZero() && time.Since(lastDiskFailure) >= interval {
-					p.updateOpsAlert(ctx, webhookURL, states, "disk_failure", false)
-					lastDiskFailure = time.Time{}
+				}
+				if !lastDiskFailure.IsZero() {
+					quiet := time.Since(lastDiskFailure) >= interval
+					// Keep retrying an undelivered activation even after disk errors stop.
+					// Once sent, retain the incident until recovery is delivered.
+					if quiet && states["disk_failure"].active {
+						p.updateOpsAlert(ctx, webhookURL, states, "disk_failure", false)
+						if !states["disk_failure"].active {
+							lastDiskFailure = time.Time{}
+						}
+					} else {
+						p.updateOpsAlert(ctx, webhookURL, states, "disk_failure", true)
+					}
 				}
 				if streak > 0 {
 					p.updateOpsAlert(ctx, webhookURL, states, "upstream_failure", currentStreak >= streak)
@@ -60,34 +69,55 @@ func (p *Pool) StartOpsAlerts(ctx context.Context, webhookURL string, interval t
 }
 
 type opsAlertState struct {
-	active   bool
-	lastSent time.Time
+	active      bool
+	lastSent    time.Time
+	nextAttempt time.Time
 }
 
 func (p *Pool) updateOpsAlert(ctx context.Context, webhookURL string, states map[string]opsAlertState, kind string, active bool) {
+	p.updateOpsAlertAt(states, kind, active, time.Now(), func(status string) error {
+		return sendOpsAlert(ctx, webhookURL, kind, status)
+	})
+}
+
+func (p *Pool) updateOpsAlertAt(states map[string]opsAlertState, kind string, active bool, now time.Time, send func(status string) error) {
 	state := states[kind]
-	now := time.Now()
 	if !active {
-		if state.active {
-			if err := sendOpsAlert(ctx, webhookURL, kind, "recovered"); err != nil {
+		if !state.active {
+			state.nextAttempt = time.Time{}
+		}
+		if state.active && (state.nextAttempt.IsZero() || !now.Before(state.nextAttempt)) {
+			if err := send("recovered"); err != nil {
 				p.logger.Warn("failed to send operations alert")
+				state.nextAttempt = now.Add(opsAlertRetryDelay)
+			} else {
+				state = opsAlertState{}
 			}
-			state.active = false
 		}
 		states[kind] = state
 		return
 	}
-	if !state.active || now.Sub(state.lastSent) >= opsAlertCooldown {
-		if err := sendOpsAlert(ctx, webhookURL, kind, "active"); err != nil {
-			p.logger.Warn("failed to send operations alert")
-		}
-		state.lastSent = now
+	if !state.nextAttempt.IsZero() && now.Before(state.nextAttempt) {
+		states[kind] = state
+		return
 	}
-	state.active = true
+	if !state.active || now.Sub(state.lastSent) >= opsAlertCooldown {
+		if err := send("active"); err != nil {
+			p.logger.Warn("failed to send operations alert")
+			state.nextAttempt = now.Add(opsAlertRetryDelay)
+		} else {
+			state.active = true
+			state.lastSent = now
+			state.nextAttempt = time.Time{}
+		}
+	}
 	states[kind] = state
 }
 
-const opsAlertCooldown = 15 * time.Minute
+const (
+	opsAlertCooldown   = 15 * time.Minute
+	opsAlertRetryDelay = 30 * time.Second
+)
 
 func sendOpsAlert(ctx context.Context, webhookURL, kind, status string) error {
 	payload, err := json.Marshal(map[string]string{"text": "CodeSpider operations alert: " + kind + " " + status, "content": "CodeSpider operations alert: " + kind + " " + status})
