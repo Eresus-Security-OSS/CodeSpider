@@ -29,6 +29,47 @@ func TestRecordFeedbackSaveFailureLeavesStateUnchanged(t *testing.T) {
 	}
 }
 
+func TestDeleteSaveFailureLeavesAllMatchingKindsUnchanged(t *testing.T) {
+	st, err := Open("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, feedback := range []FeedbackRecord{
+		{Fingerprint: "shared", Repo: "acme/api", Status: "accepted"},
+		{Fingerprint: "other", Repo: "acme/api", Status: "accepted"},
+	} {
+		if err := st.RecordFeedback(true, feedback); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := st.UpsertRule(true, PolicyRule{ID: "shared", Instruction: "keep auth"}); err != nil {
+		t.Fatal(err)
+	}
+	for _, incident := range []IncidentRecord{
+		{ID: "shared", Summary: "matching"},
+		{ID: "other", Summary: "preserve"},
+	} {
+		if err := st.RecordIncident(true, incident); err != nil {
+			t.Fatal(err)
+		}
+	}
+	st.path = t.TempDir() + "/missing/memory.json"
+
+	removed, err := st.Delete(true, "shared")
+	if err == nil || removed {
+		t.Fatalf("Delete result = (%v, %v), want (false, error)", removed, err)
+	}
+	snapshot := st.Export()
+	if len(snapshot.Feedback) != 2 || len(snapshot.Rules) != 1 || len(snapshot.Incidents) != 2 {
+		t.Fatalf("state changed after failed delete: %#v", snapshot)
+	}
+	if _, ok := snapshot.Rules["shared"]; !ok {
+		t.Fatal("matching rule disappeared after failed delete")
+	}
+	if _, ok := snapshot.Feedback[feedbackKey("acme/api", "shared")]; !ok {
+		t.Fatal("matching feedback disappeared after failed delete")
+	}
+}
 func TestRecordIncidentSaveFailureLeavesStateUnchanged(t *testing.T) {
 	st, err := Open("")
 	if err != nil {
@@ -92,6 +133,18 @@ func TestWriteSnapshotFailurePreservesExistingTarget(t *testing.T) {
 	}
 	if len(entries) != 1 || entries[0].Name() != "memory.json" {
 		t.Fatalf("temporary file was not removed after failure: %v", entries)
+	}
+
+	privateTarget := dir + "/private.json"
+	if err := writeSnapshot(privateTarget, []byte("snapshot")); err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Stat(privateTarget)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := info.Mode().Perm(); got != 0o600 {
+		t.Fatalf("snapshot permissions = %04o, want 0600", got)
 	}
 }
 func TestRelevantContextIncidentPathPrefixBoundaries(t *testing.T) {

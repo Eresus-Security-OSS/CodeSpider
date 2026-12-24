@@ -216,33 +216,67 @@ func (s *Store) Delete(authorized bool, key string) (bool, error) {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+
 	removed := false
 	if _, ok := s.state.Rules[key]; ok {
-		delete(s.state.Rules, key)
 		removed = true
 	}
-	for k, fb := range s.state.Feedback {
-		if k == key || fb.Fingerprint == key {
-			delete(s.state.Feedback, k)
+	for feedbackKey, fb := range s.state.Feedback {
+		if feedbackKey == key || fb.Fingerprint == key {
 			removed = true
+			break
 		}
 	}
-	filtered := s.state.Incidents[:0]
 	for _, inc := range s.state.Incidents {
 		if inc.ID == key {
 			removed = true
-			continue
-		}
-		filtered = append(filtered, inc)
-	}
-	clear(s.state.Incidents[len(filtered):])
-	s.state.Incidents = filtered
-	if removed {
-		if err := s.saveLocked(); err != nil {
-			return false, err
+			break
 		}
 	}
-	return removed, nil
+	if !removed {
+		return false, nil
+	}
+
+	if s.path == "" {
+		deleteMemoryKey(&s.state, key)
+		return true, nil
+	}
+
+	next := Snapshot{
+		Feedback:  make(map[string]FeedbackRecord, len(s.state.Feedback)),
+		Rules:     make(map[string]PolicyRule, len(s.state.Rules)),
+		Incidents: make([]IncidentRecord, 0, len(s.state.Incidents)),
+	}
+	for feedbackKey, fb := range s.state.Feedback {
+		next.Feedback[feedbackKey] = fb
+	}
+	for id, rule := range s.state.Rules {
+		next.Rules[id] = rule
+	}
+	next.Incidents = append(next.Incidents, s.state.Incidents...)
+	deleteMemoryKey(&next, key)
+	if err := s.saveSnapshotLocked(next); err != nil {
+		return false, err
+	}
+	s.state = next
+	return true, nil
+}
+
+func deleteMemoryKey(state *Snapshot, key string) {
+	delete(state.Rules, key)
+	for feedbackKey, fb := range state.Feedback {
+		if feedbackKey == key || fb.Fingerprint == key {
+			delete(state.Feedback, feedbackKey)
+		}
+	}
+	filtered := state.Incidents[:0]
+	for _, inc := range state.Incidents {
+		if inc.ID != key {
+			filtered = append(filtered, inc)
+		}
+	}
+	clear(state.Incidents[len(filtered):])
+	state.Incidents = filtered
 }
 
 // Export returns a deep-enough copy of all stored memory records.
@@ -394,10 +428,6 @@ func matchesAnyPrefix(prefix string, paths []string) bool {
 
 func feedbackKey(repo, fp string) string {
 	return strings.ToLower(repo) + "::" + fp
-}
-
-func (s *Store) saveLocked() error {
-	return s.saveSnapshotLocked(s.state)
 }
 
 func (s *Store) saveSnapshotLocked(snapshot Snapshot) error {
