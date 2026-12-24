@@ -20,6 +20,7 @@ type sseTestWriter struct {
 	flush    func(int)
 	flushes  int
 	writeErr error
+	status   int
 }
 
 func newSSETestWriter(flush func(int)) *sseTestWriter {
@@ -37,7 +38,7 @@ func (w *sseTestWriter) Write(p []byte) (int, error) {
 	return w.body.Write(p)
 }
 
-func (w *sseTestWriter) WriteHeader(int) {}
+func (w *sseTestWriter) WriteHeader(status int) { w.status = status }
 
 func (w *sseTestWriter) Flush() {
 	w.mu.Lock()
@@ -66,6 +67,25 @@ func (w *deadlineSSEWriter) SetWriteDeadline(deadline time.Time) error {
 	return w.err
 }
 
+func TestServeSSERequiresGETAndDisablesBuffering(t *testing.T) {
+	writer := newSSETestWriter(nil)
+	req := httptest.NewRequest(http.MethodHead, "/events", nil)
+
+	serveSSEWithHeartbeat(writer, req, events.NewBroker(1), make(chan time.Time))
+
+	if writer.status != http.StatusMethodNotAllowed || writer.header.Get("Allow") != http.MethodGet {
+		t.Fatalf("HEAD should be rejected with Allow: GET; status=%d headers=%v", writer.status, writer.header)
+	}
+
+	writer = newSSETestWriter(nil)
+	req = httptest.NewRequest(http.MethodGet, "/events?once=1", nil)
+	serveSSEWithHeartbeat(writer, req, events.NewBroker(1), make(chan time.Time))
+	if writer.header.Get("Content-Type") != "text/event-stream" ||
+		writer.header.Get("Cache-Control") != "no-cache, no-transform" ||
+		writer.header.Get("X-Accel-Buffering") != "no" {
+		t.Fatalf("SSE transport headers missing: %v", writer.header)
+	}
+}
 func TestServeSSEPRKeyFilterCoversReplayAndLive(t *testing.T) {
 	broker := events.NewBroker(4)
 	broker.Publish(events.Event{PRKey: "repo#7", Type: "replay-match", Message: "keep"})

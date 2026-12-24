@@ -557,8 +557,14 @@ func serveSSE(w http.ResponseWriter, r *http.Request, broker *events.Broker) {
 }
 
 func serveSSEWithHeartbeat(w http.ResponseWriter, r *http.Request, broker *events.Broker, heartbeats <-chan time.Time) {
+	if r.Method != http.MethodGet {
+		w.Header().Set("Allow", http.MethodGet)
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
 	w.Header().Set("Content-Type", "text/event-stream")
-	w.Header().Set("Cache-Control", "no-cache")
+	w.Header().Set("Cache-Control", "no-cache, no-transform")
+	w.Header().Set("X-Accel-Buffering", "no")
 	w.Header().Set("Connection", "keep-alive")
 
 	flusher, ok := w.(http.Flusher)
