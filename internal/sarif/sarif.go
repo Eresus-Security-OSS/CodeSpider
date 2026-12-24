@@ -206,6 +206,7 @@ func invocationProperties(metadata ExportMetadata) map[string]any {
 	properties["dryRun"] = metadata.DryRun
 	return properties
 }
+
 func findingMessage(title, body, ruleID string) string {
 	if body != "" {
 		return body

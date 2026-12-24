@@ -92,6 +92,38 @@ func TestMarshalSARIFLocationURIsAndRanges(t *testing.T) {
 	}
 }
 
+func TestMarshalSARIFKnownPathWithoutLineOmitsRegion(t *testing.T) {
+	raw, err := Marshal([]evidence.Finding{{RuleID: "CS-NOLINE", Path: "src/unknown.go"}}, []security.Finding{{File: "src/secret.go", Kind: "key"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc struct {
+		Runs []struct {
+			Results []struct {
+				RuleID string `json:"ruleId"`
+				Locations []struct {
+					PhysicalLocation struct {
+						ArtifactLocation struct {
+							URI string `json:"uri"`
+						} `json:"artifactLocation"`
+						Region *struct {
+							StartLine int64 `json:"startLine"`
+						} `json:"region"`
+					} `json:"physicalLocation"`
+				} `json:"locations"`
+			} `json:"results"`
+		} `json:"runs"`
+	}
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		t.Fatal(err)
+	}
+	for _, result := range doc.Runs[0].Results {
+		if len(result.Locations) != 1 || result.Locations[0].PhysicalLocation.Region != nil {
+			t.Errorf("%s should have a URI without an invented region: %+v", result.RuleID, result.Locations)
+		}
+	}
+}
+
 func TestMarshalSARIFInvocationMetadata(t *testing.T) {
 	raw, err := MarshalWithMetadata(nil, nil, ExportMetadata{
 		Version: "v1.2.3",
@@ -128,6 +160,7 @@ func TestMarshalSARIFInvocationMetadata(t *testing.T) {
 		t.Fatalf("invocation properties = %#v", properties)
 	}
 }
+
 func TestMarshalSARIFMessagesNeverEmpty(t *testing.T) {
 	raw, err := Marshal([]evidence.Finding{
 		{RuleID: "CS-EMPTY"},
@@ -157,38 +190,6 @@ func TestMarshalSARIFMessagesNeverEmpty(t *testing.T) {
 	for _, result := range doc.Runs[0].Results {
 		if result.Message.Text != want[result.RuleID] {
 			t.Errorf("%s message = %q, want %q", result.RuleID, result.Message.Text, want[result.RuleID])
-		}
-	}
-}
-
-func TestMarshalSARIFKnownPathWithoutLineOmitsRegion(t *testing.T) {
-	raw, err := Marshal([]evidence.Finding{{RuleID: "CS-NOLINE", Path: "src/unknown.go"}}, []security.Finding{{File: "src/secret.go", Kind: "key"}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	var doc struct {
-		Runs []struct {
-			Results []struct {
-				RuleID    string `json:"ruleId"`
-				Locations []struct {
-					PhysicalLocation struct {
-						ArtifactLocation struct {
-							URI string `json:"uri"`
-						} `json:"artifactLocation"`
-						Region *struct {
-							StartLine int64 `json:"startLine"`
-						} `json:"region"`
-					} `json:"physicalLocation"`
-				} `json:"locations"`
-			} `json:"results"`
-		} `json:"runs"`
-	}
-	if err := json.Unmarshal(raw, &doc); err != nil {
-		t.Fatal(err)
-	}
-	for _, result := range doc.Runs[0].Results {
-		if len(result.Locations) != 1 || result.Locations[0].PhysicalLocation.Region != nil {
-			t.Errorf("%s should have a URI without an invented region: %+v", result.RuleID, result.Locations)
 		}
 	}
 }

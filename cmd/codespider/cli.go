@@ -159,8 +159,8 @@ func runReviewCLI(args []string) int {
 			fmt.Fprintf(os.Stderr, "sarif marshal error: %v\n", sErr)
 			return 1
 		}
-		if wErr := os.WriteFile(*sarifPath, rawSarif, 0o644); wErr != nil {
-			fmt.Fprintf(os.Stderr, "write sarif error: %v\n", wErr)
+		if wErr := writeSARIFFile(*sarifPath, rawSarif); wErr != nil {
+			fmt.Fprintf(os.Stderr, "write sarif error (%s): %v\n", *sarifPath, wErr)
 			return 1
 		}
 	}
