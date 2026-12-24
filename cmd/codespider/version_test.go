@@ -48,6 +48,28 @@ func TestRunUpdateCLIReportsAvailableUpToDateAndDev(t *testing.T) {
 	}
 }
 
+func TestRunUpdateCLIRejectsPositionalArgumentsWithoutChecking(t *testing.T) {
+	requests := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests++
+		_, _ = w.Write([]byte(`[{"name":"v1.2.0"}]`))
+	}))
+	defer srv.Close()
+
+	withVersion(t, "v1.1.0")
+	checker := &update.Checker{APIBase: srv.URL, Repo: "acme/app", HTTP: srv.Client()}
+	var out bytes.Buffer
+	if code := runUpdateCLI([]string{"unexpected"}, &out, checker); code != 2 {
+		t.Fatalf("expected exit 2 for positional argument, got %d", code)
+	}
+	if got := strings.TrimSpace(out.String()); got != "usage: codespider update" {
+		t.Fatalf("unexpected usage output %q", got)
+	}
+	if requests != 0 {
+		t.Fatalf("expected no update request, got %d", requests)
+	}
+}
+
 func TestRunUpdateCLIFailsOnUnreachableServer(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "boom", http.StatusBadGateway)

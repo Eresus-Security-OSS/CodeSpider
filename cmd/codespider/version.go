@@ -42,7 +42,7 @@ func runVersionCLI(w io.Writer) int {
 func runUpdateCLI(args []string, w io.Writer, checker *update.Checker) int {
 	fs := flag.NewFlagSet("update", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
-	if err := fs.Parse(args); err != nil {
+	if err := fs.Parse(args); err != nil || fs.NArg() > 0 {
 		fmt.Fprintln(w, "usage: codespider update")
 		return 2
 	}
