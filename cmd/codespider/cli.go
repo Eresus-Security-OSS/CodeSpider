@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/Eresus-Security-OSS/CodeSpider/internal/agent"
 	"github.com/Eresus-Security-OSS/CodeSpider/internal/benchmark"
@@ -38,7 +39,21 @@ func runReviewCLI(args []string) int {
 		return 2
 	}
 
-	owner, repo, prNum, err := parseReviewTarget(*repoFlag, *prFlag, fs.Args())
+	repoProvided, prProvided := false, false
+	fs.Visit(func(f *flag.Flag) {
+		switch f.Name {
+		case "repo":
+			repoProvided = true
+		case "pr":
+			prProvided = true
+		}
+	})
+	positional := fs.Args()
+	if repoProvided != prProvided || (repoProvided && len(positional) != 0) {
+		fmt.Fprintln(os.Stderr, "error: use either <owner/repo#pr> or both --repo <owner/repo> and --pr <number>, not both")
+		return 2
+	}
+	owner, repo, prNum, err := parseReviewTarget(*repoFlag, *prFlag, positional)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "error: %v\nusage: codespider review [-f codespider.yaml] [--dry-run] [--offline] [--sarif out.sarif] <owner/repo#pr>\n", err)
 		return 2
@@ -256,21 +271,48 @@ func runHealthcheckCLI(args []string) int {
 }
 
 func parseReviewTarget(repoFlag string, prFlag int64, positional []string) (owner, repo string, prNum int64, err error) {
-	if repoFlag != "" && prFlag > 0 {
-		o, r, ok := strings.Cut(strings.TrimSpace(repoFlag), "/")
-		if ok && o != "" && r != "" {
-			return o, r, prFlag, nil
+	if repoFlag != "" || prFlag != 0 {
+		if repoFlag == "" || prFlag <= 0 || len(positional) != 0 {
+			return "", "", 0, reviewTargetError()
 		}
-	}
-	if len(positional) > 0 {
-		slug, numStr, ok := strings.Cut(strings.TrimSpace(positional[0]), "#")
-		if ok {
-			o, r, okSlug := strings.Cut(slug, "/")
-			n, parseErr := strconv.ParseInt(numStr, 10, 64)
-			if okSlug && o != "" && r != "" && parseErr == nil && n > 0 {
-				return o, r, n, nil
-			}
+		owner, repo, ok := parseRepositorySlug(repoFlag)
+		if !ok {
+			return "", "", 0, reviewTargetError()
 		}
+		return owner, repo, prFlag, nil
 	}
-	return "", "", 0, fmt.Errorf("expected <owner/repo#pr> or --repo <owner/repo> --pr <number>")
+	if len(positional) != 1 {
+		return "", "", 0, reviewTargetError()
+	}
+	slug, numStr, ok := strings.Cut(positional[0], "#")
+	if !ok || strings.Contains(numStr, "#") {
+		return "", "", 0, reviewTargetError()
+	}
+	owner, repo, ok = parseRepositorySlug(slug)
+	if !ok {
+		return "", "", 0, reviewTargetError()
+	}
+	n, parseErr := strconv.ParseInt(numStr, 10, 64)
+	if parseErr != nil || n <= 0 {
+		return "", "", 0, reviewTargetError()
+	}
+	return owner, repo, n, nil
+}
+
+func parseRepositorySlug(slug string) (owner, repo string, ok bool) {
+	if slug == "" || strings.IndexFunc(slug, func(r rune) bool {
+		return unicode.IsSpace(r) || r == '\\'
+	}) >= 0 {
+		return "", "", false
+	}
+	owner, repo, ok = strings.Cut(slug, "/")
+	if !ok || owner == "" || repo == "" || strings.Contains(repo, "/") ||
+		owner == "." || owner == ".." || repo == "." || repo == ".." {
+		return "", "", false
+	}
+	return owner, repo, true
+}
+
+func reviewTargetError() error {
+	return fmt.Errorf("expected <owner/repo#pr> or --repo <owner/repo> --pr <number>")
 }
