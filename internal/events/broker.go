@@ -21,6 +21,8 @@ type Broker struct {
 	mu           sync.RWMutex
 	historyLimit int
 	history      []Event
+	historyStart int
+	historySize  int
 	subscribers  map[chan Event]struct{}
 	redactor     func(string) string
 }
@@ -32,7 +34,7 @@ func NewBroker(historyLimit int) *Broker {
 	}
 	return &Broker{
 		historyLimit: historyLimit,
-		history:      make([]Event, 0, historyLimit),
+		history:      make([]Event, historyLimit),
 		subscribers:  make(map[chan Event]struct{}),
 	}
 }
@@ -61,11 +63,13 @@ func (b *Broker) Publish(ev Event) {
 	if b.redactor != nil {
 		ev.Message = b.redactor(ev.Message)
 	}
-	if len(b.history) < b.historyLimit {
-		b.history = append(b.history, ev)
+	if b.historySize < b.historyLimit {
+		index := (b.historyStart + b.historySize) % b.historyLimit
+		b.history[index] = ev
+		b.historySize++
 	} else {
-		copy(b.history, b.history[1:])
-		b.history[len(b.history)-1] = ev
+		b.history[b.historyStart] = ev
+		b.historyStart = (b.historyStart + 1) % b.historyLimit
 	}
 	for ch := range b.subscribers {
 		select {
@@ -84,8 +88,10 @@ func (b *Broker) Recent() []Event {
 	}
 	b.mu.RLock()
 	defer b.mu.RUnlock()
-	out := make([]Event, len(b.history))
-	copy(out, b.history)
+	out := make([]Event, b.historySize)
+	for i := range out {
+		out[i] = b.history[(b.historyStart+i)%b.historyLimit]
+	}
 	return out
 }
 

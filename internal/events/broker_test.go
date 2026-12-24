@@ -53,3 +53,37 @@ func TestBrokerPublishRecentAndSubscribe(t *testing.T) {
 		t.Fatalf("expected bounded history backing capacity 3, got %d", cap(b.history))
 	}
 }
+
+func TestBrokerRingWraparoundSnapshotAndSubscribers(t *testing.T) {
+	b := NewBroker(2)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	ch := b.Subscribe(ctx)
+
+	for _, typ := range []string{"first", "second", "third"} {
+		b.Publish(Event{Type: typ, Message: typ})
+	}
+
+	recent := b.Recent()
+	if len(recent) != 2 || recent[0].Type != "second" || recent[1].Type != "third" {
+		t.Fatalf("unexpected chronological history after wraparound: %+v", recent)
+	}
+
+	recent[0].Type = "mutated"
+	recent[0].Message = "mutated"
+	again := b.Recent()
+	if again[0].Type != "second" || again[0].Message != "second" {
+		t.Fatalf("snapshot mutation changed broker history: %+v", again)
+	}
+
+	for _, want := range []string{"first", "second", "third"} {
+		select {
+		case got := <-ch:
+			if got.Type != want {
+				t.Fatalf("subscriber received %q, want %q", got.Type, want)
+			}
+		case <-time.After(time.Second):
+			t.Fatalf("timed out waiting for subscriber event %q", want)
+		}
+	}
+}
