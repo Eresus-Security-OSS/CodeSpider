@@ -32,7 +32,7 @@ func TestParseVersionRejectsPrereleaseAndJunk(t *testing.T) {
 			t.Errorf("%q should parse", ok)
 		}
 	}
-	for _, bad := range []string{"", "dev", "main", "v1.2", "v1.2.3-rc1", "v1.2.3+meta", "v1.2.x", "v99999999999999999999.0.0"} {
+	for _, bad := range []string{"", "dev", "main", "v1.2", "v1.2.3-rc1", "v1.2.3+meta", "v1.2.x", "v01.2.3", "v1.02.3", "v1.2.03", "01.2.3", "0.0.00", "v99999999999999999999.0.0"} {
 		if _, valid := ParseVersion(bad); valid {
 			t.Errorf("%q must not parse", bad)
 		}

@@ -37,7 +37,7 @@ var (
 	// ErrDevBuild means the running binary has no release version, so it cannot be compared.
 	ErrDevBuild = errors.New("development build: no release version to compare")
 
-	semverRe = regexp.MustCompile(`^v?(\d+)\.(\d+)\.(\d+)$`)
+	semverRe = regexp.MustCompile(`^v?(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$`)
 )
 
 // Version is a parsed stable semantic version.
