@@ -11,6 +11,8 @@ import (
 	"time"
 )
 
+const maxReconcileIntervalSeconds int64 = (1<<63 - 1) / int64(time.Second)
+
 // Config holds all configuration for the 24/7 CodeSpider daemon.
 type Config struct {
 	ListenAddr    string
@@ -588,9 +590,12 @@ func applyField(fullKey, rawVal string, cfg *Config) error {
 		}
 		cfg.QueueSize = n
 	case "daemon.reconcile_interval_seconds":
-		n, err := strconv.Atoi(val)
+		n, err := strconv.ParseInt(val, 10, 64)
 		if err != nil {
 			return err
+		}
+		if n < 0 || n > maxReconcileIntervalSeconds {
+			return fmt.Errorf("%s must be between 0 and %d seconds", fullKey, maxReconcileIntervalSeconds)
 		}
 		cfg.ReconcileInterval = time.Duration(n) * time.Second
 	case "daemon.update_check_hours":
