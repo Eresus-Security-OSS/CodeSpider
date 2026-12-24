@@ -359,6 +359,9 @@ func parseYAMLMode(content string, cfg *Config, strict bool) error {
 		}
 
 		if val == "" {
+			if strict && !isListConfigField(fullKey) {
+				return fmt.Errorf("line %d (%s): empty scalar is not allowed", lineNo+1, fullKey)
+			}
 			switch fullKey {
 			case "agent.default_skills":
 				inListKey = fullKey
@@ -391,6 +394,17 @@ func parseYAMLMode(content string, cfg *Config, strict bool) error {
 			continue
 		}
 
+		if strict && isListConfigField(fullKey) {
+			if len(val) < 2 || val[0] != '[' || val[len(val)-1] != ']' {
+				return fmt.Errorf("line %d (%s): expected a list, use inline brackets or block items", lineNo+1, fullKey)
+			}
+			if unquoteAndExpand(val) == "" {
+				return fmt.Errorf("line %d (%s): empty scalar is not allowed", lineNo+1, fullKey)
+			}
+		}
+		if strict && unquoteAndExpand(val) == "" {
+			return fmt.Errorf("line %d (%s): empty scalar is not allowed", lineNo+1, fullKey)
+		}
 		if err := applyField(fullKey, val, cfg); err != nil {
 			return fmt.Errorf("line %d (%s): %w", lineNo+1, fullKey, err)
 		}
@@ -418,6 +432,15 @@ func knownConfigField(key string) bool {
 		"sandbox.mode", "sandbox.runtime", "sandbox.image", "sandbox.require_image_digest",
 		"ops.telemetry_file", "ops.allow_llm_telemetry_sharing", "alert.webhook_url", "alert.ops_interval_seconds", "alert.ops_queue_age_seconds", "alert.ops_upstream_streak",
 		"daemon.data_dir", "daemon.workers", "workers", "daemon.repo_concurrency", "daemon.daily_review_tokens", "daemon.daily_review_seconds", "daemon.queue_size", "daemon.reconcile_interval_seconds", "daemon.update_check_hours", "daemon.log_level", "log_level":
+		return true
+	default:
+		return false
+	}
+}
+
+func isListConfigField(key string) bool {
+	switch key {
+	case "forge.repos", "gitea.repos", "github.repos", "gitea.cross_repo_allowlist", "agent.default_skills":
 		return true
 	default:
 		return false

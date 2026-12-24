@@ -344,6 +344,36 @@ func TestStrictConfigUnknownKeyDiagnostics(t *testing.T) {
 	}
 }
 
+func TestStrictConfigScalarAndListTypes(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		content string
+		want    string
+	}{
+		{"empty scalar", "gitea:\n  base_url:\n", "gitea.base_url"},
+		{"quoted empty scalar", "gitea:\n  base_url: \"\"\n", "gitea.base_url"},
+		{"list as scalar", "gitea:\n  base_url: https://gitea.example.com\n  token: token\n  repos: acme/api\n", "gitea.repos"},
+		{"known empty key", "gitea:\n  base_url: https://gitea.example.com\n  token: token\n  webhook_secret:\n", "gitea.webhook_secret"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := Default()
+			err := parseYAMLMode(tc.content, &cfg, true)
+			if err == nil || !strings.Contains(err.Error(), tc.want) || !strings.Contains(err.Error(), "line ") {
+				t.Fatalf("strict parser did not reject invalid type: %v", err)
+			}
+		})
+	}
+	for _, content := range []string{
+		"gitea:\n  base_url: https://gitea.example.com\n  token: token\n  repos: [acme/api, acme/web]\n",
+		"gitea:\n  base_url: https://gitea.example.com\n  token: token\n  repos:\n    - acme/api\n    - acme/web\n",
+	} {
+		cfg := Default()
+		if err := parseYAMLMode(content, &cfg, true); err != nil {
+			t.Fatalf("strict parser rejected valid list form: %v", err)
+		}
+	}
+}
+
 func TestStrictConfigDuplicateKeys(t *testing.T) {
 	for _, content := range []string{
 		"gitea:\n  base_url: https://gitea.example.com\n  token: alpha-secret\n  token: omega-secret\n",
