@@ -3,10 +3,35 @@ package config
 import (
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 )
+
+func TestLoadFromFileSizeLimit(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "codespider.yaml")
+
+	for _, size := range []int{maxConfigFileSize, maxConfigFileSize + 1} {
+		t.Run(strconv.Itoa(size), func(t *testing.T) {
+			content := make([]byte, size)
+			if err := os.WriteFile(path, content, 0o600); err != nil {
+				t.Fatal(err)
+			}
+
+			_, err := LoadFromFile(path)
+			if size == maxConfigFileSize {
+				if err == nil || strings.Contains(err.Error(), "maximum size") {
+					t.Fatalf("expected in-limit config to reach YAML parsing, got %v", err)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), "maximum size") {
+				t.Fatalf("expected oversized config error, got %v", err)
+			}
+		})
+	}
+}
 
 func TestLoadFromFile(t *testing.T) {
 	t.Setenv("TEST_LLM_KEY", "sk-env-secret")

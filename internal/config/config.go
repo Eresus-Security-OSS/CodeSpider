@@ -4,6 +4,7 @@ package config
 import (
 	"errors"
 	"fmt"
+	"io"
 	"net/url"
 	"os"
 	"strconv"
@@ -11,7 +12,10 @@ import (
 	"time"
 )
 
-const maxReconcileIntervalSeconds int64 = (1<<63 - 1) / int64(time.Second)
+const (
+	maxReconcileIntervalSeconds int64 = (1<<63 - 1) / int64(time.Second)
+	maxConfigFileSize                 = 1 << 20
+)
 
 // Config holds all configuration for the 24/7 CodeSpider daemon.
 type Config struct {
@@ -136,9 +140,18 @@ func ResolvePath(flagPath string) string {
 
 // LoadFromFile reads YAML configuration from path and validates required fields.
 func LoadFromFile(path string) (Config, error) {
-	raw, err := os.ReadFile(path)
+	f, err := os.Open(path)
 	if err != nil {
 		return Config{}, fmt.Errorf("read config %s: %w", path, err)
+	}
+	defer f.Close()
+
+	raw, err := io.ReadAll(io.LimitReader(f, maxConfigFileSize+1))
+	if err != nil {
+		return Config{}, fmt.Errorf("read config %s: %w", path, err)
+	}
+	if len(raw) > maxConfigFileSize {
+		return Config{}, fmt.Errorf("parse config %s: config file exceeds maximum size of %d bytes", path, maxConfigFileSize)
 	}
 
 	cfg := Default()
