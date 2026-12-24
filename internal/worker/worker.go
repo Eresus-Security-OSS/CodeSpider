@@ -82,6 +82,7 @@ type Pool struct {
 	repoActive              map[string]int
 	repoOrder               []string
 	repoCursor              int
+	firstRunnableByRepo     map[string]int
 	forge                   provider.ForgeProvider
 	workspace               *workspace.Manager
 	agent                   *agent.Runner
@@ -188,6 +189,7 @@ func NewPool(cfg Config) *Pool {
 		repoConcurrency:         cfg.RepoConcurrency,
 		queueWake:               make(chan struct{}, 1),
 		repoActive:              make(map[string]int),
+		firstRunnableByRepo:     make(map[string]int),
 		forge:                   forge,
 		workspace:               cfg.Workspace,
 		agent:                   cfg.Agent,
@@ -505,7 +507,7 @@ func (p *Pool) QueueDepth() int {
 
 func (p *Pool) enqueueScheduled(job queuedReview) {
 	p.queueMu.Lock()
-	repo := repositoryKey(job.ReviewTrigger)
+	repo := schedulingRepositoryKey(job.ReviewTrigger)
 	if len(p.queue) == 0 || !hasRepository(p.queue, repo) {
 		p.repoOrder = append(p.repoOrder, repo)
 	}
@@ -519,9 +521,13 @@ func (p *Pool) enqueueScheduled(job queuedReview) {
 
 func repositoryKey(t gitea.ReviewTrigger) string { return t.Owner + "/" + t.Repo }
 
+func schedulingRepositoryKey(t gitea.ReviewTrigger) string {
+	return canonicalBudgetRepo(repositoryKey(t))
+}
+
 func hasRepository(jobs []queuedReview, repo string) bool {
 	for _, job := range jobs {
-		if repositoryKey(job.ReviewTrigger) == repo {
+		if schedulingRepositoryKey(job.ReviewTrigger) == repo {
 			return true
 		}
 	}
@@ -545,7 +551,7 @@ func (p *Pool) dequeue(ctx context.Context) (queuedReview, bool) {
 				copy(p.queue[idx:], p.queue[idx+1:])
 				p.queue[len(p.queue)-1] = queuedReview{}
 				p.queue = p.queue[:len(p.queue)-1]
-				repo := repositoryKey(job.ReviewTrigger)
+				repo := schedulingRepositoryKey(job.ReviewTrigger)
 				p.repoActive[repo]++
 				if !hasRepository(p.queue, repo) {
 					p.repoOrder = append(p.repoOrder[:repoIndex], p.repoOrder[repoIndex+1:]...)
@@ -586,31 +592,38 @@ func (p *Pool) dequeue(ctx context.Context) (queuedReview, bool) {
 }
 
 func (p *Pool) nextScheduled() (int, int) {
+	clear(p.firstRunnableByRepo)
+	for jobIndex, job := range p.queue {
+		repo := schedulingRepositoryKey(job.ReviewTrigger)
+		if _, exists := p.firstRunnableByRepo[repo]; exists {
+			continue
+		}
+		if !p.reviewRunnable(job) || (p.budget != nil && isAutomaticReview(job.ReviewTrigger) && p.repoActive[repo] > 0) {
+			continue
+		}
+		p.firstRunnableByRepo[repo] = jobIndex
+	}
+
 	fallbackJob, fallbackRepo := -1, -1
 	for i := range p.repoOrder {
 		repoIndex := (p.repoCursor + i) % len(p.repoOrder)
 		repo := p.repoOrder[repoIndex]
-		for j, job := range p.queue {
-			if repositoryKey(job.ReviewTrigger) != repo {
-				continue
-			}
-			if !p.reviewRunnable(job) || (p.budget != nil && isAutomaticReview(job.ReviewTrigger) && p.repoActive[repo] > 0) {
-				continue
-			}
-			if p.repoActive[repo] < max(1, p.repoConcurrency) {
-				return j, repoIndex
-			}
-			if fallbackJob < 0 {
-				fallbackJob, fallbackRepo = j, repoIndex
-			}
-			break
+		jobIndex, exists := p.firstRunnableByRepo[repo]
+		if !exists {
+			continue
+		}
+		if p.repoActive[repo] < max(1, p.repoConcurrency) {
+			return jobIndex, repoIndex
+		}
+		if fallbackJob < 0 {
+			fallbackJob, fallbackRepo = jobIndex, repoIndex
 		}
 	}
 	return fallbackJob, fallbackRepo
 }
 
 func (p *Pool) releaseRepository(job queuedReview) {
-	repo := repositoryKey(job.ReviewTrigger)
+	repo := schedulingRepositoryKey(job.ReviewTrigger)
 	p.queueMu.Lock()
 	if p.repoActive[repo] > 1 {
 		p.repoActive[repo]--

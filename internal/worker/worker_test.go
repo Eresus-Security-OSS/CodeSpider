@@ -47,6 +47,59 @@ func TestReviewSchedulerRoundRobinsRepositories(t *testing.T) {
 	pool.releaseRepository(third)
 }
 
+func TestReviewSchedulerSkipsBudgetBlockedRepo(t *testing.T) {
+	pool := NewPool(Config{Workers: 2, QueueSize: 4})
+	pool.budget = &reviewBudget{
+		day:       utcBudgetDay(time.Now()),
+		tokenLimit: 1,
+		repos: map[string]reviewBudgetUsage{
+			"acme/a": {TokensUsed: 1},
+		},
+		inFlight: make(map[string]bool),
+	}
+	for _, trigger := range []gitea.ReviewTrigger{
+		{Kind: "pr_review", Owner: "acme", Repo: "a", PRNumber: 1},
+		{Kind: "pr_review", Owner: "acme", Repo: "b", PRNumber: 2},
+	} {
+		if err := pool.Enqueue(trigger); err != nil {
+			t.Fatal(err)
+		}
+	}
+	job, ok := pool.dequeue(t.Context())
+	if !ok || job.Repo != "b" || job.PRNumber != 2 {
+		t.Fatalf("dequeued = %+v, %v; want runnable acme/b#2 past budget-blocked acme/a", job, ok)
+	}
+	pool.releaseRepository(job)
+}
+
+func TestReviewSchedulerTreatsCaseAliasesAsOneRepo(t *testing.T) {
+	pool := NewPool(Config{Workers: 2, QueueSize: 4, RepoConcurrency: 1})
+	for _, trigger := range []gitea.ReviewTrigger{
+		{Owner: "Acme", Repo: "API", PRNumber: 1},
+		{Owner: "acme", Repo: "api", PRNumber: 2},
+		{Owner: "acme", Repo: "other", PRNumber: 3},
+	} {
+		if err := pool.Enqueue(trigger); err != nil {
+			t.Fatal(err)
+		}
+	}
+	first, ok := pool.dequeue(t.Context())
+	if !ok || first.PRNumber != 1 {
+		t.Fatalf("first job = %+v, want case-alias acme/api#1", first)
+	}
+	second, ok := pool.dequeue(t.Context())
+	if !ok || second.PRNumber != 3 {
+		t.Fatalf("second job = %+v, want spillover to acme/other#3 while api alias is active", second)
+	}
+	pool.releaseRepository(first)
+	third, ok := pool.dequeue(t.Context())
+	if !ok || third.PRNumber != 2 {
+		t.Fatalf("third job = %+v, want queued alias acme/api#2 after first releases", third)
+	}
+	pool.releaseRepository(second)
+	pool.releaseRepository(third)
+}
+
 func TestSupersedingClearActiveDoesNotDeleteNewerJob(t *testing.T) {
 	pool := NewPool(Config{})
 	prKey := "acme/api#1"
