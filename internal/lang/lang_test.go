@@ -2,8 +2,11 @@ package lang
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
+	"reflect"
+	"strings"
 	"testing"
 )
 
@@ -44,4 +47,82 @@ func TestDefaultRegistryPolyglotAnalysis(t *testing.T) {
 	if len(byFile["lib.rs"].Tests) != 1 || len(byFile["lib.rs"].Contracts) < 2 {
 		t.Fatalf("unexpected Rust analysis: %+v", byFile["lib.rs"])
 	}
+}
+
+type orderedAnalyzer struct {
+	language string
+	seen     *[]string
+	err      error
+}
+
+func (a orderedAnalyzer) Language() string       { return a.language }
+func (orderedAnalyzer) Version() string          { return InterfaceVersion }
+func (orderedAnalyzer) Status() AnalyzerStatus   { return AnalyzerStatus{} }
+func (a orderedAnalyzer) SupportsFile(path string) bool {
+	return DetectLanguage(path) == a.language
+}
+
+func (a orderedAnalyzer) AnalyzeFiles(_ context.Context, _ string, files []string) ([]FileAnalysis, error) {
+	*a.seen = append(*a.seen, a.language+":"+strings.Join(files, ","))
+	if a.err != nil {
+		return nil, a.err
+	}
+	results := make([]FileAnalysis, 0, len(files))
+	for _, file := range files {
+		results = append(results, FileAnalysis{Language: a.language, File: file})
+	}
+	return results, nil
+}
+
+func TestRegistryAnalyzeFilesUsesRegistryOrder(t *testing.T) {
+	seen := []string{}
+	reg := &Registry{analyzers: []Analyzer{
+		orderedAnalyzer{language: "python", seen: &seen},
+		orderedAnalyzer{language: "go", seen: &seen},
+	}}
+
+	got, err := reg.AnalyzeFiles(context.Background(), ".", []string{
+		"second.go", "first.py", "first.go", "second.py",
+	})
+	if err != nil {
+		t.Fatalf("AnalyzeFiles failed: %v", err)
+	}
+	if want := []string{"python:first.py,second.py", "go:second.go,first.go"}; !reflect.DeepEqual(seen, want) {
+		t.Fatalf("analyzer calls = %v, want %v", seen, want)
+	}
+	if want := []string{"first.py", "second.py", "second.go", "first.go"}; !reflect.DeepEqual(filesOf(got), want) {
+		t.Fatalf("result files = %v, want %v", filesOf(got), want)
+	}
+}
+
+func TestRegistryAnalyzeFilesReturnsDeterministicPartialResultsAndError(t *testing.T) {
+	failure := errors.New("go analyzer failed")
+	seen := []string{}
+	reg := &Registry{analyzers: []Analyzer{
+		orderedAnalyzer{language: "python", seen: &seen},
+		orderedAnalyzer{language: "go", seen: &seen, err: failure},
+		orderedAnalyzer{language: "rust", seen: &seen},
+	}}
+
+	got, err := reg.AnalyzeFiles(context.Background(), ".", []string{"third.rs", "second.go", "first.py"})
+	if want := "go analyzer: go analyzer failed"; err == nil || err.Error() != want {
+		t.Fatalf("error = %v, want %q", err, want)
+	}
+	if !errors.Is(err, failure) {
+		t.Fatalf("error = %v, want wrapped %v", err, failure)
+	}
+	if want := []string{"first.py"}; !reflect.DeepEqual(filesOf(got), want) {
+		t.Fatalf("partial result files = %v, want %v", filesOf(got), want)
+	}
+	if want := []string{"python:first.py", "go:second.go"}; !reflect.DeepEqual(seen, want) {
+		t.Fatalf("analyzer calls = %v, want %v", seen, want)
+	}
+}
+
+func filesOf(results []FileAnalysis) []string {
+	files := make([]string, 0, len(results))
+	for _, result := range results {
+		files = append(files, result.File)
+	}
+	return files
 }
