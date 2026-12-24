@@ -48,3 +48,19 @@ func TestRunHealthcheckCLIStatusAndRedirectHandling(t *testing.T) {
 		})
 	}
 }
+func TestRunHealthcheckCLIRejectsPositionalArgsWithoutRequest(t *testing.T) {
+	var requests atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		requests.Add(1)
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer srv.Close()
+
+	code := runHealthcheckCLI([]string{"-addr", srv.URL, "unexpected"})
+	if code != 2 {
+		t.Fatalf("exit=%d, want 2", code)
+	}
+	if got := requests.Load(); got != 0 {
+		t.Fatalf("requests=%d, want 0", got)
+	}
+}

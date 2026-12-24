@@ -253,6 +253,9 @@ func runHealthcheckCLI(args []string) int {
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
+	if fs.NArg() != 0 {
+		return 2
+	}
 	client := &http.Client{
 		Timeout: 3 * time.Second,
 		CheckRedirect: func(_ *http.Request, _ []*http.Request) error {
