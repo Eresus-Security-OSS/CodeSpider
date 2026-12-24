@@ -38,6 +38,7 @@ type Case struct {
 	BaseFiles     map[string]string `json:"base_files,omitempty"`
 	Files         map[string]string `json:"files,omitempty"`
 	Expected      []ExpectedIssue   `json:"expected"`
+	Split         string            `json:"split,omitempty"`
 }
 
 // Summary aggregates precision, recall, F1, confidence intervals, false-positive rate, line accuracy, and resource usage.
@@ -111,9 +112,23 @@ func RunWithMode(datasetName, mode string, cases []Case, llmPredictor PredictorF
 	if mode == "llm-only" && llmPredictor == nil {
 		return Summary{}, fmt.Errorf("benchmark mode %q requires a predictor", mode)
 	}
+	split := strings.TrimSuffix(filepath.Base(datasetName), ".jsonl")
+	caseSplit := ""
+	for _, c := range cases {
+		if c.Split == "" {
+			continue
+		}
+		if caseSplit != "" && caseSplit != c.Split {
+			return Summary{}, fmt.Errorf("benchmark cases contain conflicting split metadata %q and %q", caseSplit, c.Split)
+		}
+		caseSplit = c.Split
+	}
+	if caseSplit != "" {
+		split = caseSplit
+	}
 	sum := Summary{
 		Dataset:    datasetName,
-		Split:      strings.TrimSuffix(filepath.Base(datasetName), ".jsonl"),
+		Split:      split,
 		Mode:       mode,
 		Cases:      len(cases),
 		ByCategory: make(map[string]CategorySummary),
@@ -299,7 +314,7 @@ func materializeFiles(files map[string]string) (string, error) {
 	seen := make(map[string]string, len(paths))
 	for _, rel := range paths {
 		clean := filepath.Clean(rel)
-		if !filepath.IsLocal(clean) {
+		if clean == "." || !filepath.IsLocal(clean) {
 			_ = os.RemoveAll(dir)
 			return "", fmt.Errorf("benchmark file path %q is not local", rel)
 		}

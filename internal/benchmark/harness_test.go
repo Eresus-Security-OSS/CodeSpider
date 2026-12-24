@@ -1,6 +1,7 @@
 package benchmark
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
@@ -49,8 +50,30 @@ func TestLoadJSONLScannerErrorHasPhysicalLineContext(t *testing.T) {
 	}
 }
 
+func TestRunWithModeUsesCaseSplitMetadata(t *testing.T) {
+	predictor := func(Case) []evidence.Finding { return nil }
+	sum, err := RunWithMode("renamed.jsonl", "llm-only", []Case{{ID: "explicit", Split: "holdout"}}, predictor)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sum.Split != "holdout" {
+		t.Fatalf("summary split = %q, want case metadata holdout", sum.Split)
+	}
+
+	_, err = RunWithMode("renamed.jsonl", "llm-only", []Case{
+		{ID: "one", Split: "dev"},
+		{ID: "two", Split: "validation"},
+	}, predictor)
+	if err == nil || !strings.Contains(err.Error(), "conflicting split metadata") {
+		t.Fatalf("conflicting case split metadata error = %v", err)
+	}
+}
+
 func TestRunWithModeReportsAllocatedBytes(t *testing.T) {
-	sum, err := RunWithMode("empty.jsonl", "deterministic-only", nil, nil)
+	predictor := func(Case) []evidence.Finding {
+		return []evidence.Finding{{Path: "main.go", Body: strings.Repeat("finding", 100)}}
+	}
+	sum, err := RunWithMode("empty.jsonl", "llm-only", []Case{{ID: "allocation"}}, predictor)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -100,6 +123,7 @@ func TestMaterializeFilesRejectsUnsafeAndAliasedPaths(t *testing.T) {
 		want  string
 	}{
 		{name: "parent traversal", files: map[string]string{"../outside.go": "package outside"}, want: `benchmark file path "../outside.go" is not local`},
+		{name: "directory root", files: map[string]string{".": "not a file"}, want: `benchmark file path "." is not local`},
 		{name: "absolute", files: map[string]string{filepath.Join(string(filepath.Separator), "outside.go"): "package outside"}, want: "is not local"},
 		{name: "normalized alias", files: map[string]string{"pkg/../main.go": "package main", "main.go": "package main"}, want: `resolve to the same location`},
 	}
