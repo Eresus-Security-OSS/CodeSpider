@@ -14,11 +14,12 @@ import (
 )
 
 type sseTestWriter struct {
-	header  http.Header
-	body    bytes.Buffer
-	mu      sync.Mutex
-	flush   func(int)
-	flushes int
+	header   http.Header
+	body     bytes.Buffer
+	mu       sync.Mutex
+	flush    func(int)
+	flushes  int
+	writeErr error
 }
 
 func newSSETestWriter(flush func(int)) *sseTestWriter {
@@ -30,6 +31,9 @@ func (w *sseTestWriter) Header() http.Header { return w.header }
 func (w *sseTestWriter) Write(p []byte) (int, error) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
+	if w.writeErr != nil {
+		return 0, w.writeErr
+	}
 	return w.body.Write(p)
 }
 
@@ -51,6 +55,19 @@ func (w *sseTestWriter) String() string {
 	return w.body.String()
 }
 
+func TestServeSSEStopsAfterReplayWriteFailure(t *testing.T) {
+	broker := events.NewBroker(1)
+	broker.Publish(events.Event{Type: "replay", Message: "will fail"})
+	writer := newSSETestWriter(nil)
+	writer.writeErr = context.Canceled
+	req := httptest.NewRequest("GET", "/events", nil)
+
+	serveSSEWithHeartbeat(writer, req, broker, make(chan time.Time))
+
+	if got := writer.String(); got != "" {
+		t.Fatalf("stream continued after failed replay write: %q", got)
+	}
+}
 func TestServeSSEWritesInjectedKeepalive(t *testing.T) {
 	broker := events.NewBroker(1)
 	ctx, cancel := context.WithCancel(context.Background())

@@ -573,8 +573,8 @@ func serveSSEWithHeartbeat(w http.ResponseWriter, r *http.Request, broker *event
 
 	if r.URL.Query().Get("once") == "1" {
 		for _, ev := range broker.Recent() {
-			if b, err := json.Marshal(ev); err == nil {
-				_, _ = fmt.Fprintf(w, "data: %s\n\n", b)
+			if b, err := json.Marshal(ev); err == nil && !writeSSEFrame(w, fmt.Sprintf("data: %s\n\n", b)) {
+				return
 			}
 		}
 		flusher.Flush()
@@ -583,8 +583,8 @@ func serveSSEWithHeartbeat(w http.ResponseWriter, r *http.Request, broker *event
 
 	history, ch := broker.SubscribeWithHistory(r.Context())
 	for _, ev := range history {
-		if b, err := json.Marshal(ev); err == nil {
-			_, _ = fmt.Fprintf(w, "data: %s\n\n", b)
+		if b, err := json.Marshal(ev); err == nil && !writeSSEFrame(w, fmt.Sprintf("data: %s\n\n", b)) {
+			return
 		}
 	}
 	flusher.Flush()
@@ -593,18 +593,27 @@ func serveSSEWithHeartbeat(w http.ResponseWriter, r *http.Request, broker *event
 		case <-r.Context().Done():
 			return
 		case <-heartbeats:
-			_, _ = io.WriteString(w, ": keep-alive\n\n")
+			if !writeSSEFrame(w, ": keep-alive\n\n") {
+				return
+			}
 			flusher.Flush()
 		case ev, open := <-ch:
 			if !open {
 				return
 			}
 			if b, err := json.Marshal(ev); err == nil {
-				_, _ = fmt.Fprintf(w, "data: %s\n\n", b)
+				if !writeSSEFrame(w, fmt.Sprintf("data: %s\n\n", b)) {
+					return
+				}
 				flusher.Flush()
 			}
 		}
 	}
+}
+
+func writeSSEFrame(w http.ResponseWriter, frame string) bool {
+	n, err := io.WriteString(w, frame)
+	return err == nil && n == len(frame)
 }
 
 func handleDryRun(w http.ResponseWriter, r *http.Request, pool *worker.Pool) {
