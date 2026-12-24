@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -8,6 +9,41 @@ import (
 
 	"github.com/Eresus-Security-OSS/CodeSpider/internal/worker"
 )
+
+func TestDeadLetterPagination(t *testing.T) {
+	pool := worker.NewPool(worker.Config{})
+	mux := http.NewServeMux()
+	RegisterDeadLetterAPI(mux, "test-token", pool)
+	req := httptest.NewRequest(http.MethodGet, "/api/dead-letters?offset=1&limit=1", nil)
+	req.Header.Set("Authorization", "Bearer test-token")
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, req)
+	var response struct {
+		Total  int                 `json:"total"`
+		Offset int                 `json:"offset"`
+		Limit  int                 `json:"limit"`
+		Items  []worker.DeadLetter `json:"items"`
+	}
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status=%d body=%q", rec.Code, rec.Body.String())
+	}
+	if err := json.NewDecoder(rec.Body).Decode(&response); err != nil {
+		t.Fatalf("decode response: %v", err)
+	}
+	if response.Total != 0 || response.Offset != 1 || response.Limit != 1 || len(response.Items) != 0 {
+		t.Fatalf("unexpected page response: %+v", response)
+	}
+
+	for _, query := range []string{"?offset=-1", "?offset=not-a-number", "?limit=0", "?limit=1001"} {
+		req := httptest.NewRequest(http.MethodGet, "/api/dead-letters"+query, nil)
+		req.Header.Set("Authorization", "Bearer test-token")
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, req)
+		if rec.Code != http.StatusBadRequest {
+			t.Errorf("%s: status=%d, want %d", query, rec.Code, http.StatusBadRequest)
+		}
+	}
+}
 
 func TestDeadLetterOperatorAuthorization(t *testing.T) {
 	pool := worker.NewPool(worker.Config{})

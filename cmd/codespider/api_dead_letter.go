@@ -6,11 +6,21 @@ import (
 	"errors"
 	"net/http"
 	"os"
+	"strconv"
 	"strings"
 	"time"
 
 	"github.com/Eresus-Security-OSS/CodeSpider/internal/worker"
 )
+
+func parseDeadLetterPageParam(r *http.Request, name string, defaultValue int) (int, bool) {
+	raw := r.URL.Query().Get(name)
+	if raw == "" {
+		return defaultValue, true
+	}
+	value, err := strconv.Atoi(raw)
+	return value, err == nil && value >= 0
+}
 
 // RegisterDeadLetterAPI installs authenticated operator listing and replay endpoints.
 // Session-cookie mutations retain requireAdminToken's CSRF check.
@@ -24,9 +34,19 @@ func RegisterDeadLetterAPI(mux *http.ServeMux, adminToken string, pool *worker.P
 			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 			return
 		}
-		items := pool.ListDeadLetters()
+		offset, ok := parseDeadLetterPageParam(r, "offset", 0)
+		if !ok {
+			http.Error(w, "invalid dead-letter offset", http.StatusBadRequest)
+			return
+		}
+		limit, ok := parseDeadLetterPageParam(r, "limit", 1000)
+		if !ok || limit < 1 || limit > 1000 {
+			http.Error(w, "invalid dead-letter limit", http.StatusBadRequest)
+			return
+		}
+		items, total := pool.ListDeadLettersPage(offset, limit)
 		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(map[string]any{"total": len(items), "items": items})
+		_ = json.NewEncoder(w).Encode(map[string]any{"total": total, "offset": offset, "limit": limit, "items": items})
 	}))
 	mux.HandleFunc("/api/dead-letters/requeue", requireAdminToken(adminToken, func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost {
