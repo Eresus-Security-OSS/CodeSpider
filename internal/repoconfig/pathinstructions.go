@@ -3,6 +3,7 @@ package repoconfig
 import (
 	"fmt"
 	"strings"
+	"unicode/utf8"
 )
 
 const (
@@ -28,7 +29,11 @@ func parsePathInstruction(item string) (PathInstruction, bool) {
 		return PathInstruction{}, false
 	}
 	if len(text) > maxPathInstructionBytes {
-		text = text[:maxPathInstructionBytes]
+		end := maxPathInstructionBytes
+		for end > 0 && !utf8.RuneStart(text[end]) {
+			end--
+		}
+		text = text[:end]
 	}
 	return PathInstruction{Pattern: pattern, Text: text}, true
 }
@@ -45,26 +50,28 @@ func (c Config) InstructionsForPaths(changedPaths []string) string {
 		if n >= maxPathInstructions {
 			break
 		}
-		var matched []string
+		var shown [3]string
+		matched := 0
 		for _, p := range changedPaths {
 			if matchesAny(p, []string{pi.Pattern}) {
-				matched = append(matched, p)
+				if matched < len(shown) {
+					shown[matched] = p
+				}
+				matched++
 			}
 		}
-		if len(matched) == 0 {
+		if matched == 0 {
 			continue
 		}
 		if n == 0 {
 			b.WriteString("### Path-specific review instructions\n")
 		}
 		n++
-		shown := matched
 		more := ""
-		if len(shown) > 3 {
-			more = fmt.Sprintf(" and %d more", len(shown)-3)
-			shown = shown[:3]
+		if matched > len(shown) {
+			more = fmt.Sprintf(" and %d more", matched-len(shown))
 		}
-		fmt.Fprintf(&b, "- For files matching `%s` (%s%s): %s\n", pi.Pattern, strings.Join(shown, ", "), more, pi.Text)
+		fmt.Fprintf(&b, "- For files matching `%s` (%s%s): %s\n", pi.Pattern, strings.Join(shown[:min(matched, len(shown))], ", "), more, pi.Text)
 	}
 	return strings.TrimSpace(b.String())
 }

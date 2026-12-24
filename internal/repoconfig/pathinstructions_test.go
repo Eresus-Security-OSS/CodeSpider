@@ -38,3 +38,30 @@ func TestPathInstructionsParseAndMatch(t *testing.T) {
 		t.Fatalf("expected basename glob to match nested .sql, got %q", got)
 	}
 }
+
+func TestParsePathInstructionTruncatesAtRuneBoundary(t *testing.T) {
+	text := strings.Repeat("a", maxPathInstructionBytes-1) + "ğ" + "ignored"
+	instruction, ok := parsePathInstruction("**: " + text)
+	if !ok {
+		t.Fatal("expected valid path instruction")
+	}
+	if len(instruction.Text) != maxPathInstructionBytes-1 {
+		t.Fatalf("expected a rune-safe %d-byte prefix, got %d bytes", maxPathInstructionBytes-1, len(instruction.Text))
+	}
+	if strings.Contains(instruction.Text, "ğ") {
+		t.Fatalf("expected incomplete trailing rune to be omitted, got %q", instruction.Text[len(instruction.Text)-4:])
+	}
+}
+
+func TestInstructionsForPathsShowsThreeAndCountsRemaining(t *testing.T) {
+	cfg := Config{
+		PathInstructions: []PathInstruction{{Pattern: "**", Text: "Check the files."}},
+	}
+	paths := []string{"one.go", "two.go", "three.go", "four.go", "five.go"}
+
+	got := cfg.InstructionsForPaths(paths)
+	want := "- For files matching `**` (one.go, two.go, three.go and 2 more): Check the files."
+	if !strings.Contains(got, want) {
+		t.Fatalf("expected %q in output, got %q", want, got)
+	}
+}
