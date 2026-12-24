@@ -259,7 +259,10 @@ func parseYAMLMode(content string, cfg *Config, strict bool) error {
 	giteaReposCleared := false
 	githubReposCleared := false
 	crossRepoCleared := false
-	seenFields := make(map[string]int)
+	var seenFields map[string]int
+	if strict {
+		seenFields = make(map[string]int)
+	}
 
 	for lineNo, rawLine := range lines {
 		cleaned := stripComment(rawLine)
@@ -401,9 +404,16 @@ func parseYAMLMode(content string, cfg *Config, strict bool) error {
 			if unquoteAndExpand(val) == "" {
 				return fmt.Errorf("line %d (%s): empty scalar is not allowed", lineNo+1, fullKey)
 			}
+		} else if strict && strings.HasPrefix(val, "[") {
+			return fmt.Errorf("line %d (%s): expected a scalar", lineNo+1, fullKey)
 		}
 		if strict && unquoteAndExpand(val) == "" {
 			return fmt.Errorf("line %d (%s): empty scalar is not allowed", lineNo+1, fullKey)
+		}
+		if strict {
+			if err := validateStrictScalar(val); err != nil {
+				return fmt.Errorf("line %d (%s): %w", lineNo+1, fullKey, err)
+			}
 		}
 		if err := applyField(fullKey, val, cfg); err != nil {
 			return fmt.Errorf("line %d (%s): %w", lineNo+1, fullKey, err)
@@ -436,6 +446,48 @@ func knownConfigField(key string) bool {
 	default:
 		return false
 	}
+}
+
+func validateStrictScalar(raw string) error {
+	value := strings.TrimSpace(raw)
+	if strings.HasPrefix(value, "[") {
+		if len(value) < 2 || value[len(value)-1] != ']' {
+			return errors.New("invalid inline list")
+		}
+		for _, item := range strings.Split(value[1:len(value)-1], ",") {
+			if err := validateQuotedScalar(strings.TrimSpace(item)); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	return validateQuotedScalar(value)
+}
+
+func validateQuotedScalar(value string) error {
+	if value == "" || (value[0] != '"' && value[0] != '\'') {
+		return nil
+	}
+	quote := value[0]
+	escaped := false
+	for i := 1; i < len(value); i++ {
+		if quote == '"' && value[i] == '\\' && !escaped {
+			escaped = true
+			continue
+		}
+		if value[i] == quote && !escaped {
+			if quote == '\'' && i+1 < len(value) && value[i+1] == '\'' {
+				i++
+				continue
+			}
+			if i != len(value)-1 {
+				return errors.New("trailing content after quoted scalar")
+			}
+			return nil
+		}
+		escaped = false
+	}
+	return errors.New("unterminated quoted scalar")
 }
 
 func isListConfigField(key string) bool {

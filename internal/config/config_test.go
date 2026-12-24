@@ -344,6 +344,41 @@ func TestStrictConfigUnknownKeyDiagnostics(t *testing.T) {
 	}
 }
 
+func TestStrictConfigQuotedScalarValidation(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		value string
+		want  string
+	}{
+		{"trailing content", `"https://gitea.example.com" unexpected`, "trailing content"},
+		{"unterminated double quote", `"https://gitea.example.com`, "unterminated quoted scalar"},
+		{"unterminated single quote", `'https://gitea.example.com`, "unterminated quoted scalar"},
+		{"list trailing content", `[acme/api] junk`, "expected a list"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			content := "gitea:\n  base_url: " + tc.value + "\n  token: token\n"
+			if tc.name == "list trailing content" {
+				content = "gitea:\n  base_url: https://gitea.example.com\n  token: token\n  repos: " + tc.value + "\n"
+			}
+			path := filepath.Join(t.TempDir(), "quoted.yaml")
+			if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			_, err := LoadStrictFromFile(path)
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("strict loader accepted malformed scalar: %v", err)
+			}
+		})
+	}
+	path := filepath.Join(t.TempDir(), "compat.yaml")
+	if err := os.WriteFile(path, []byte("gitea:\n  base_url: \"https://gitea.example.com\" unexpected\n  token: token\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := LoadFromFile(path); err != nil {
+		t.Fatalf("default loader compatibility changed: %v", err)
+	}
+}
+
 func TestStrictConfigScalarAndListTypes(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
@@ -353,6 +388,7 @@ func TestStrictConfigScalarAndListTypes(t *testing.T) {
 		{"empty scalar", "gitea:\n  base_url:\n", "gitea.base_url"},
 		{"quoted empty scalar", "gitea:\n  base_url: \"\"\n", "gitea.base_url"},
 		{"list as scalar", "gitea:\n  base_url: https://gitea.example.com\n  token: token\n  repos: acme/api\n", "gitea.repos"},
+		{"scalar as list", "gitea:\n  base_url: [https://gitea.example.com]\n  token: token\n", "gitea.base_url"},
 		{"known empty key", "gitea:\n  base_url: https://gitea.example.com\n  token: token\n  webhook_secret:\n", "gitea.webhook_secret"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
