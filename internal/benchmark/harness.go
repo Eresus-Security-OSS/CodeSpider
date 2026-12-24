@@ -64,7 +64,8 @@ type Summary struct {
 	ByCategory          map[string]CategorySummary `json:"by_category,omitempty"`
 	AvgLatencyMs        float64                    `json:"avg_latency_ms"`
 	AllocatedBytes      uint64                     `json:"allocated_bytes"`
-	PeakAllocBytes      uint64                     `json:"peak_alloc_bytes"`
+	// Deprecated: use AllocatedBytes; this field is not a peak measurement.
+	PeakAllocBytes uint64 `json:"peak_alloc_bytes"`
 }
 
 // LoadJSONL loads benchmark cases from a JSONL file.

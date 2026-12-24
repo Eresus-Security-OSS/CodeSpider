@@ -60,6 +60,13 @@ func TestRunWithModeReportsAllocatedBytes(t *testing.T) {
 	if sum.PeakAllocBytes != sum.AllocatedBytes {
 		t.Fatalf("legacy peak_alloc_bytes value = %d, want compatibility value %d", sum.PeakAllocBytes, sum.AllocatedBytes)
 	}
+	payload, err := json.Marshal(sum)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(payload), `"allocated_bytes":`) || !strings.Contains(string(payload), `"peak_alloc_bytes":`) {
+		t.Fatalf("allocation fields missing from JSON summary: %s", payload)
+	}
 }
 
 func TestRunWithModeMatchesNearestFinding(t *testing.T) {
