@@ -20,10 +20,12 @@ func TestDeadLetterPagination(t *testing.T) {
 	rec := httptest.NewRecorder()
 	mux.ServeHTTP(rec, req)
 	var response struct {
-		Total  int                 `json:"total"`
-		Offset int                 `json:"offset"`
-		Limit  int                 `json:"limit"`
-		Items  []worker.DeadLetter `json:"items"`
+		Total          int                 `json:"total"`
+		Offset         int                 `json:"offset"`
+		Limit          int                 `json:"limit"`
+		Items          []worker.DeadLetter `json:"items"`
+		LedgerUsed     int                 `json:"ledger_used"`
+		LedgerCapacity int                 `json:"ledger_capacity"`
 	}
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status=%d body=%q", rec.Code, rec.Body.String())
@@ -31,7 +33,7 @@ func TestDeadLetterPagination(t *testing.T) {
 	if err := json.NewDecoder(rec.Body).Decode(&response); err != nil {
 		t.Fatalf("decode response: %v", err)
 	}
-	if response.Total != 0 || response.Offset != 1 || response.Limit != 1 || len(response.Items) != 0 {
+	if response.Total != 0 || response.Offset != 1 || response.Limit != 1 || len(response.Items) != 0 || response.LedgerUsed != 0 || response.LedgerCapacity != 10000 {
 		t.Fatalf("unexpected page response: %+v", response)
 	}
 

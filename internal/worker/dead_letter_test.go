@@ -51,6 +51,16 @@ func TestDeadLetterStorePersistsOnlySafeReviewIdentity(t *testing.T) {
 	if got := q.ListDeadLetters(); len(got) != 1 || got[0].Owner != "acme" {
 		t.Fatalf("restored dead letters: %+v", got)
 	}
+	key, _ := queueKey(trigger)
+	q.historyMu.Lock()
+	q.inFlight = map[reviewQueueKey]struct{}{key: {}}
+	q.historyMu.Unlock()
+	if err := q.DismissDeadLetter(trigger.Owner, trigger.Repo, trigger.PRNumber, trigger.HeadSHA); err != ErrDeadLetterActive {
+		t.Fatalf("active dismissal error = %v, want conflict", err)
+	}
+	q.historyMu.Lock()
+	delete(q.inFlight, key)
+	q.historyMu.Unlock()
 	if err := q.DismissDeadLetter(trigger.Owner, trigger.Repo, trigger.PRNumber, trigger.HeadSHA); err != nil {
 		t.Fatal(err)
 	}

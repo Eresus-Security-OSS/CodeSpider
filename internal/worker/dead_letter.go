@@ -185,6 +185,17 @@ func (p *Pool) isDeadLetter(t gitea.ReviewTrigger) bool {
 	return found
 }
 
+// DeadLetterLedgerStatus reports current usage and the fixed insertion limit.
+func (p *Pool) DeadLetterLedgerStatus() (used, capacity int) {
+	if p.deadLetters == nil {
+		return 0, maxDeadLetterEntries
+	}
+	p.deadLetters.mu.RLock()
+	used = len(p.deadLetters.entries)
+	p.deadLetters.mu.RUnlock()
+	return used, maxDeadLetterEntries
+}
+
 // ListDeadLetters returns the first page of exhausted automatic reviews.
 func (p *Pool) ListDeadLetters() []DeadLetter {
 	items, _ := p.ListDeadLettersPage(0, maxDeadLetterList)

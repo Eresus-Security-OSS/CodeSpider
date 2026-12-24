@@ -48,8 +48,9 @@ func RegisterDeadLetterAPI(mux *http.ServeMux, adminToken string, pool *worker.P
 			return
 		}
 		items, total := pool.ListDeadLettersPage(offset, limit)
+		used, capacity := pool.DeadLetterLedgerStatus()
 		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(map[string]any{"total": total, "offset": offset, "limit": limit, "items": items})
+		_ = json.NewEncoder(w).Encode(map[string]any{"total": total, "offset": offset, "limit": limit, "items": items, "ledger_used": used, "ledger_capacity": capacity})
 	}))
 	mux.HandleFunc("/api/dead-letters/requeue", requireAdminToken(adminToken, func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost {
