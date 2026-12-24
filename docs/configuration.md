@@ -59,11 +59,78 @@ are also used for HTTPS git operations.
 | `agent.adversarial_security` | `true` | No | Enables Blue-Team verification pass to refute false-positive inline findings before submission |
 | `agent.enable_proof_of_bug` | `false` | No | Enables isolated `run_proof_test` (`go test -race`) verification inside PR worktrees |
 | `alert.webhook_url` | `""` | No | Optional Slack/Discord/webhook URL notified on critical or secret-scan findings |
-| `daemon.data_dir` | `./data` | No | Directory for git mirrors, worktrees, and `state.json` |
+| `daemon.data_dir` | `./data` | No | Directory for git mirrors, worktrees, review queue, and `state.json` |
 | `daemon.workers` | `2` | No | Number of concurrent PR review workers |
+| `daemon.queue_size` | `128` | No | Maximum jobs waiting for workers (1 to 10000). Restart the daemon to apply changes. |
+| `daemon.repo_concurrency` | `1` under contention | No | Preferred concurrent workers per repository when other repositories are waiting. Idle workers can still be used. |
+| `daemon.daily_review_tokens` | `0` (off) | No | Daily automatic review token budget per repository, reset at midnight UTC. |
+| `daemon.daily_review_seconds` | `0` (off) | No | Daily automatic review wall-time budget per repository, reset at midnight UTC. |
+| `alert.ops_interval_seconds` | `0` (off) | No | Operations alert check interval. Requires `alert.webhook_url`. |
+| `alert.ops_queue_age_seconds` | `0` (off) | No | Alert threshold for sustained queue age. |
+| `alert.ops_upstream_streak` | `0` (off) | No | Consecutive upstream failures that trigger an alert. |
 | `daemon.reconcile_interval_seconds` | `300` | No | Interval for periodic reconciliation |
 | `daemon.update_check_hours` | `0` (off) | No | Hours between checks for a newer release tag on `api.github.com`. `0` disables it, so the daemon makes no outbound update calls. When enabled, a newer release is logged once and exposed under `update` in `/status`. Needs a release or image build that stamps a version (see below); development builds are never compared. |
 | `daemon.log_level` | `info` | No | Log level (`debug`, `info`, `warn`, `error`) |
+
+Compare `queue_depth` with `queue_capacity` in `/status`, or
+`codespider_queue_depth` with `codespider_queue_capacity` in `/metrics`, to
+monitor queue saturation. Automatic review requests for the same PR and head
+commit share one job while that job is queued or running, even when the queue
+is full. Requests for new commits and explicit commands still need a free slot.
+A failed review can be requested again once its job finishes.
+
+When a delivery cannot be queued because the queue is full or storage cannot
+save it, `/webhook` returns `503 Service Unavailable` with `Retry-After: 30`.
+This is a hint, not a guarantee that the forge will resend the delivery.
+If it does not, redeliver it from the forge or let reconciliation pick up
+the open PR. A delivery coalesced with an existing job still returns `202`.
+
+Prometheus `codespider_webhooks_total` distinguishes `queue_full` from
+`queue_storage_error`. `/status` reports their combined count as
+`metrics.webhooks_deferred`, plus `queue_oldest_age_seconds` and
+`queue_disk_errors`.
+
+### Queue recovery
+
+The daemon writes automatic review requests with a known commit to
+`review-queue/` under `daemon.data_dir` before acknowledging a webhook.
+Keep this directory on a persistent volume and use it with one daemon instance
+at a time. The queue stores only repository, PR number, and commit, not PR
+text, credentials, or comment commands.
+
+After a restart, the daemon reloads unfinished reviews in their saved order.
+It checks the live PR before reviewing; closed PRs, changed commits, and
+commits already recorded as reviewed are not republished. If the configured
+queue size is reduced, saved jobs are still restored; new jobs wait for queue
+space. Jobs are isolated by forge provider and API URL.
+
+A restart can retry a review interrupted mid-run. Automatic fallback summaries
+are updated by commit marker. An existing formal review with matching commit,
+marker, and bot author is reused rather than posted again. Manual commands
+are not replayed.
+
+Durable automatic jobs retry transient upstream failures twice, after 1 and
+2 seconds. Before retrying, the worker checks that the PR is still open and
+the commit is unchanged. Exhausted jobs appear in review history as
+`retries_exhausted` and require operator replay for the same commit. New
+commits remain eligible for automatic review.
+Prometheus exposes `codespider_queue_oldest_age_seconds` and
+`codespider_queue_disk_errors_total`.
+A corrupt queue file prevents startup; the error identifies the file and
+leaves it intact.
+
+With an admin token configured, `GET /api/dead-letters` lists exhausted
+reviews. `POST /api/dead-letters/requeue` accepts JSON fields `owner`, `repo`,
+`pr_number`, and `head_sha`. Requeueing checks that the PR is open and the
+recorded commit is still current. Repository scheduling rotates among
+repositories with eligible work rather than draining one repository first.
+
+Daily budgets apply to automatic reviews, not manual commands. They stop
+new work after recorded usage reaches a limit; a job already running can
+exceed the limit. Blocked jobs wait until midnight UTC. Inspect per-repository
+usage in `/status` under `review_budget.repositories`. Operations
+alerts use the configured webhook; monitor the public health endpoints
+separately for process or host outages.
 
 ## Repository Configuration (`.codespider.yaml` & `AGENTS.md`)
 

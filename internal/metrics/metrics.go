@@ -15,6 +15,7 @@ type Summary struct {
 	UptimeSeconds       int64 `json:"uptime_seconds"`
 	ActiveJobs          int   `json:"active_jobs"`
 	QueueDepth          int   `json:"queue_depth"`
+	QueueCapacity       int   `json:"queue_capacity"`
 	ReviewedPRs         int   `json:"reviewed_prs"`
 	RunsSuccess         int64 `json:"runs_success"`
 	RunsFailed          int64 `json:"runs_failed"`
@@ -27,6 +28,7 @@ type Summary struct {
 	WebhooksAccepted    int64 `json:"webhooks_accepted"`
 	WebhooksIgnored     int64 `json:"webhooks_ignored"`
 	WebhooksRejected    int64 `json:"webhooks_rejected"`
+	WebhooksDeferred    int64 `json:"webhooks_deferred"`
 }
 
 // Collector tracks daemon runtime metrics safely across goroutines.
@@ -47,7 +49,7 @@ type Collector struct {
 	webhooksAccepted atomic.Int64
 	webhooksIgnored  atomic.Int64
 	webhooksRejected atomic.Int64
-	webhooksError    atomic.Int64
+	webhooksDeferred atomic.Int64
 
 	reconcileSuccess atomic.Int64
 	reconcileError   atomic.Int64
@@ -80,8 +82,8 @@ func (c *Collector) RecordWebhook(eventType, outcome string) {
 		c.webhooksIgnored.Add(1)
 	case "rejected":
 		c.webhooksRejected.Add(1)
-	case "error":
-		c.webhooksError.Add(1)
+	case "queue_full", "queue_storage_error":
+		c.webhooksDeferred.Add(1)
 	}
 	key := eventType + "\x00" + outcome
 	c.mu.Lock()
@@ -113,7 +115,7 @@ func normalizeWebhookEvent(eventType string) string {
 
 func normalizeWebhookOutcome(outcome string) string {
 	switch outcome {
-	case "accepted", "ignored", "rejected", "error":
+	case "accepted", "ignored", "rejected", "error", "queue_full", "queue_storage_error":
 		return outcome
 	default:
 		return "other"
@@ -167,11 +169,12 @@ func (c *Collector) RecordReconcile(ok bool) {
 }
 
 // Snapshot returns a point-in-time Summary for JSON status endpoints and dashboards.
-func (c *Collector) Snapshot(activeJobs, queueDepth, reviewedPRs int) Summary {
+func (c *Collector) Snapshot(activeJobs, queueDepth, queueCapacity, reviewedPRs int) Summary {
 	return Summary{
 		UptimeSeconds:       int64(time.Since(c.startedAt).Seconds()),
 		ActiveJobs:          activeJobs,
 		QueueDepth:          queueDepth,
+		QueueCapacity:       queueCapacity,
 		ReviewedPRs:         reviewedPRs,
 		RunsSuccess:         c.runsSuccess.Load(),
 		RunsFailed:          c.runsFailed.Load(),
@@ -184,11 +187,12 @@ func (c *Collector) Snapshot(activeJobs, queueDepth, reviewedPRs int) Summary {
 		WebhooksAccepted:    c.webhooksAccepted.Load(),
 		WebhooksIgnored:     c.webhooksIgnored.Load(),
 		WebhooksRejected:    c.webhooksRejected.Load(),
+		WebhooksDeferred:    c.webhooksDeferred.Load(),
 	}
 }
 
 // WritePrometheus writes metrics in Prometheus text exposition format.
-func (c *Collector) WritePrometheus(w io.Writer, activeJobs, queueDepth, reviewedPRs int) {
+func (c *Collector) WritePrometheus(w io.Writer, activeJobs, queueDepth, queueCapacity, reviewedPRs int) {
 	fmt.Fprintf(w, "# HELP codespider_uptime_seconds Seconds since daemon startup.\n")
 	fmt.Fprintf(w, "# TYPE codespider_uptime_seconds gauge\n")
 	fmt.Fprintf(w, "codespider_uptime_seconds %d\n", int64(time.Since(c.startedAt).Seconds()))
@@ -200,6 +204,10 @@ func (c *Collector) WritePrometheus(w io.Writer, activeJobs, queueDepth, reviewe
 	fmt.Fprintf(w, "# HELP codespider_queue_depth Queued triggers waiting for a worker.\n")
 	fmt.Fprintf(w, "# TYPE codespider_queue_depth gauge\n")
 	fmt.Fprintf(w, "codespider_queue_depth %d\n", queueDepth)
+
+	fmt.Fprintf(w, "# HELP codespider_queue_capacity Maximum number of triggers waiting for workers.\n")
+	fmt.Fprintf(w, "# TYPE codespider_queue_capacity gauge\n")
+	fmt.Fprintf(w, "codespider_queue_capacity %d\n", queueCapacity)
 
 	fmt.Fprintf(w, "# HELP codespider_reviewed_prs Total PRs with a recorded reviewed commit SHA.\n")
 	fmt.Fprintf(w, "# TYPE codespider_reviewed_prs gauge\n")

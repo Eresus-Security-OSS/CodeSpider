@@ -80,10 +80,17 @@ sandbox:
 
 # alert:
 #   webhook_url: "${CODESPIDER_ALERT_WEBHOOK_URL}"
+#   ops_interval_seconds: 30
+#   ops_queue_age_seconds: 120
+#   ops_upstream_streak: 5
 
 daemon:
   data_dir: "./data"
   workers: 2
+  queue_size: 128 # maximum waiting jobs; 1-10000, restart to change
+  # repo_concurrency: 1
+  # daily_review_tokens: 0
+  # daily_review_seconds: 0
   reconcile_interval_seconds: 300
   # update_check_hours: 24  # opt in to periodic release checks (outbound call to api.github.com); 0 = off
   log_level: "info"

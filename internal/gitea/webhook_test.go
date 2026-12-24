@@ -5,6 +5,7 @@ import (
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/hex"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -53,6 +54,42 @@ func TestWebhookPullRequestTrigger(t *testing.T) {
 	}
 	if got == nil || got.PRNumber != 42 || got.HeadSHA != "deadbeef" || got.Kind != "pr_review" {
 		t.Fatalf("unexpected trigger: %+v", got)
+	}
+}
+
+func TestWebhookReportsTemporaryAdmissionFailures(t *testing.T) {
+	const secret = "signed-fixture"
+	payload := []byte(`{"action":"opened","repository":{"full_name":"acme/api"},"pull_request":{"number":42,"title":"Update","head":{"sha":"deadbeef"}}}`)
+	for _, tc := range []struct {
+		name       string
+		err        error
+		status     int
+		retryAfter string
+	}{
+		{"queue_full", ErrReviewQueueFull, http.StatusServiceUnavailable, "30"},
+		{"queue_storage_error", ErrReviewQueueStorage, http.StatusServiceUnavailable, "30"},
+		{"error", fmt.Errorf("unexpected"), http.StatusInternalServerError, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var event, outcome string
+			h := &WebhookHandler{
+				Secret: secret,
+				OnTrigger: func(ReviewTrigger) error {
+					return fmt.Errorf("internal detail: %w", tc.err)
+				},
+				OnEvent: func(e, o string) { event, outcome = e, o },
+			}
+			req := httptest.NewRequest(http.MethodPost, "/webhook", bytes.NewReader(payload))
+			req.Header.Set("X-Gitea-Event", "pull_request")
+			req.Header.Set("X-Gitea-Signature", signPayload(secret, payload))
+			rec := httptest.NewRecorder()
+			h.ServeHTTP(rec, req)
+			if rec.Code != tc.status || rec.Header().Get("Retry-After") != tc.retryAfter ||
+				event != "pull_request" || outcome != tc.name || strings.Contains(rec.Body.String(), "internal detail") {
+				t.Fatalf("status=%d retry=%q event=%q outcome=%q body=%q",
+					rec.Code, rec.Header().Get("Retry-After"), event, outcome, rec.Body.String())
+			}
+		})
 	}
 }
 

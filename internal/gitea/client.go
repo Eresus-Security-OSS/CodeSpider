@@ -12,6 +12,15 @@ import (
 	"time"
 )
 
+// HTTPError preserves the upstream status for retry decisions.
+type HTTPError struct {
+	Code int
+	Err  error
+}
+
+func (e *HTTPError) Error() string { return e.Err.Error() }
+func (e *HTTPError) Unwrap() error { return e.Err }
+
 // Client interacts with the Gitea v1 REST API.
 type Client struct {
 	baseURL    string
@@ -68,7 +77,7 @@ func (c *Client) GetPullRequestDiff(ctx context.Context, owner, repo string, num
 		return "", err
 	}
 	if resp.StatusCode >= 300 {
-		return "", fmt.Errorf("gitea diff %s: %s", resp.Status, strings.TrimSpace(string(body)))
+		return "", &HTTPError{Code: resp.StatusCode, Err: fmt.Errorf("gitea diff %s: %s", resp.Status, strings.TrimSpace(string(body)))}
 	}
 	return string(body), nil
 }
@@ -367,7 +376,7 @@ func (c *Client) doJSON(ctx context.Context, method, path string, in any, out an
 		return err
 	}
 	if resp.StatusCode >= 300 {
-		return fmt.Errorf("gitea %s %s: %s: %s", method, path, resp.Status, strings.TrimSpace(string(respBody)))
+		return &HTTPError{Code: resp.StatusCode, Err: fmt.Errorf("gitea %s %s: %s: %s", method, path, resp.Status, strings.TrimSpace(string(respBody)))}
 	}
 	if out != nil && len(respBody) > 0 {
 		if err := json.Unmarshal(respBody, out); err != nil {

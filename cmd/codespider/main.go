@@ -150,7 +150,8 @@ func main() {
 
 	pool := worker.NewPool(worker.Config{
 		Workers:                   cfg.Workers,
-		QueueSize:                 128,
+		QueueSize:                 cfg.QueueSize,
+		RepoConcurrency:           cfg.RepoConcurrency,
 		EnableWrite:               cfg.AgentEnableWrite,
 		EnableProofOfBug:          cfg.AgentEnableProofOfBug,
 		AuthorName:                forgeBotUsername(cfg),
@@ -186,8 +187,21 @@ func main() {
 	var cfgPtr atomic.Pointer[config.Config]
 	cfgPtr.Store(&cfg)
 
+	restored, err := pool.RestoreReviewQueue(cfg.DataDir, forgeAPIURL(cfg))
+	if err != nil {
+		logger.Error("failed to open review queue", "err", err)
+		os.Exit(1)
+	}
+	if restored > 0 {
+		logger.Info("restored unfinished reviews", "count", restored)
+	}
+	if err := pool.OpenReviewOperations(cfg.DailyReviewTokens, cfg.DailyReviewTime); err != nil {
+		logger.Error("failed to open review operations state", "err", err)
+		os.Exit(1)
+	}
 	pool.Start(ctx)
 	pool.StartReconciler(ctx, cfg.ReconcileInterval, forgeRepos(cfg))
+	pool.StartOpsAlerts(ctx, cfg.AlertWebhookURL, cfg.OpsAlertInterval, cfg.OpsAlertQueueAge, cfg.OpsAlertUpstreamStreak)
 
 	// The release check is an outbound call to api.github.com, so it only runs when explicitly enabled.
 	var updateMonitor *update.Monitor
@@ -271,6 +285,7 @@ func buildHTTPHandler(cfg config.Config, pool *worker.Pool, st *store.Store, mc 
 	if pilots != nil {
 		registerPilotAPI(mux, cfg.AdminToken, pilots)
 	}
+	RegisterDeadLetterAPI(mux, cfg.AdminToken, pool)
 	if cfg.ForgeProvider == "github" {
 		mux.Handle("/webhook", &githubprovider.WebhookHandler{
 			Secret:      cfg.GitHubWebhookSecret,
@@ -308,6 +323,8 @@ func buildHTTPHandler(cfg config.Config, pool *worker.Pool, st *store.Store, mc 
 		w.Header().Set("Content-Type", "application/json")
 		active := pool.ActiveCount()
 		depth := pool.QueueDepth()
+		capacity := pool.QueueCapacity()
+		age, diskErrors := pool.QueueTelemetry()
 		reviewed := 0
 		if st != nil {
 			reviewed = st.ReviewedPRCount()
@@ -317,14 +334,18 @@ func buildHTTPHandler(cfg config.Config, pool *worker.Pool, st *store.Store, mc 
 			recent = st.RecentRuns()
 		}
 		payload := map[string]any{
-			"version":      buildVersion(),
-			"model":        cfg.LLMModel,
-			"workers":      cfg.Workers,
-			"active_jobs":  active,
-			"queue_depth":  depth,
-			"reviewed_prs": reviewed,
-			"metrics":      mc.Snapshot(active, depth, reviewed),
-			"recent_runs":  recent,
+			"version":                  buildVersion(),
+			"model":                    cfg.LLMModel,
+			"workers":                  cfg.Workers,
+			"active_jobs":              active,
+			"queue_depth":              depth,
+			"queue_capacity":           capacity,
+			"queue_oldest_age_seconds": age,
+			"queue_disk_errors":        diskErrors,
+			"review_budget":            pool.BudgetStatus(),
+			"reviewed_prs":             reviewed,
+			"metrics":                  mc.Snapshot(active, depth, capacity, reviewed),
+			"recent_runs":              recent,
 		}
 		if updates != nil {
 			payload["update"] = updates.Status()
@@ -337,7 +358,10 @@ func buildHTTPHandler(cfg config.Config, pool *worker.Pool, st *store.Store, mc 
 		if st != nil {
 			reviewed = st.ReviewedPRCount()
 		}
-		mc.WritePrometheus(w, pool.ActiveCount(), pool.QueueDepth(), reviewed)
+		mc.WritePrometheus(w, pool.ActiveCount(), pool.QueueDepth(), pool.QueueCapacity(), reviewed)
+		age, failures := pool.QueueTelemetry()
+		fmt.Fprintf(w, "# TYPE codespider_queue_oldest_age_seconds gauge\ncodespider_queue_oldest_age_seconds %g\n", age)
+		fmt.Fprintf(w, "# TYPE codespider_queue_disk_errors_total counter\ncodespider_queue_disk_errors_total %d\n", failures)
 	}))
 	mux.HandleFunc("/events", requireAdminToken(cfg.AdminToken, func(w http.ResponseWriter, r *http.Request) {
 		serveSSE(w, r, broker)

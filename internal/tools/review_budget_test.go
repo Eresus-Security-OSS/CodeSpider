@@ -176,6 +176,32 @@ func TestPriorOwnedInlineFindingIsSuppressedAndReportedInSummary(t *testing.T) {
 	}
 }
 
+func TestDurableReviewReplayReusesOwnedCommitReview(t *testing.T) {
+	const marker = "<!-- codespider:review:current -->\n"
+	for _, author := range []string{"codespider", "alice"} {
+		t.Run(author, func(t *testing.T) {
+			forge := &reviewBudgetForge{reviews: []gitea.PullReview{{
+				ID: 1, CommitID: "current", Body: marker + "Original review", User: gitea.User{Login: author},
+			}}}
+			reg := NewRegistry(Params{
+				Forge: forge, AuthorName: "codespider", DeduplicateReview: true,
+				Trigger: gitea.ReviewTrigger{Owner: "acme", Repo: "widget", PRNumber: 7, HeadSHA: "current"},
+			})
+			reg.State.StageSummary("New review", "COMMENT")
+			if err := reg.FlushReview(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			if author == "codespider" {
+				if len(forge.submitted) != 0 {
+					t.Fatal("the same commit was published twice")
+				}
+			} else if len(forge.submitted) != 1 || !strings.HasPrefix(forge.submitted[0].Body, marker) {
+				t.Fatalf("third-party comment interfered with publication: %+v", forge.submitted)
+			}
+		})
+	}
+}
+
 func TestThirdPartyInlineMarkerDoesNotSuppressFinding(t *testing.T) {
 	finding := staticReviewFinding("CS-THIRD-PARTY", "pkg/file.go", 5, "stableFunction", "warning", evidence.StateStaticallySupported)
 	marker := findingMarker(finding)

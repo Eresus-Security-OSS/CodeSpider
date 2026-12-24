@@ -8,6 +8,8 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -38,7 +40,7 @@ func TestHTTPEndpoints(t *testing.T) {
 	broker := events.NewBroker(10)
 	broker.Publish(events.Event{Type: "run_started", PRKey: "acme/api#1", Message: "boot"})
 
-	pool := worker.NewPool(worker.Config{Workers: 1, Store: st, Metrics: mc, Events: broker, Memory: mem})
+	pool := worker.NewPool(worker.Config{Workers: 1, QueueSize: 31, Store: st, Metrics: mc, Events: broker, Memory: mem})
 	auditLog := audit.NewLogger(t.TempDir())
 	og, _ := orggraph.Open("")
 	handler := buildHTTPHandler(cfg, pool, st, mc, broker, mem, auditLog, og, nil, nil)
@@ -63,11 +65,15 @@ func TestHTTPEndpoints(t *testing.T) {
 	if statusPayload["model"] != "gpt-5" {
 		t.Fatalf("unexpected model in /status: %v", statusPayload["model"])
 	}
+	if statusPayload["queue_capacity"] != float64(31) {
+		t.Fatalf("unexpected queue capacity in /status: %v", statusPayload["queue_capacity"])
+	}
 
 	// /metrics
 	rec = httptest.NewRecorder()
 	handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/metrics", nil))
-	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "codespider_active_jobs") {
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "codespider_active_jobs") ||
+		!strings.Contains(rec.Body.String(), "codespider_queue_capacity 31\n") {
 		t.Fatalf("unexpected /metrics response: %d %s", rec.Code, rec.Body.String())
 	}
 
@@ -98,7 +104,8 @@ func TestBuildHTTPHandlerRoutesGitHubWebhook(t *testing.T) {
 	cfg.ForgeProvider = "github"
 	cfg.GitHubWebhookSecret = "hook-secret"
 	cfg.GitHubBotUsername = "codespider[bot]"
-	st, err := store.Open(t.TempDir())
+	cfg.DataDir = t.TempDir()
+	st, err := store.Open(cfg.DataDir)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -107,24 +114,80 @@ func TestBuildHTTPHandlerRoutesGitHubWebhook(t *testing.T) {
 		t.Fatal(err)
 	}
 	mc := metrics.NewCollector()
-	pool := worker.NewPool(worker.Config{Workers: 1, Store: st, Metrics: mc, Memory: mem})
+	forge, _, err := newForgeProvider(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	poolCfg := worker.Config{Workers: 1, QueueSize: 1, Store: st, Metrics: mc, Memory: mem, Forge: forge}
+	pool := worker.NewPool(poolCfg)
+	if n, err := pool.RestoreReviewQueue(cfg.DataDir, forgeAPIURL(cfg)); n != 0 || err != nil {
+		t.Fatalf("restore of empty queue: count=%d err=%v", n, err)
+	}
 	handler := buildHTTPHandler(cfg, pool, st, mc, events.NewBroker(10), mem, audit.NewLogger(t.TempDir()), nil, nil, nil)
 	payload := []byte(`{"action":"opened","number":4,"repository":{"id":1,"full_name":"acme/api","clone_url":"https://github.com/acme/api.git"},"sender":{"login":"alice","type":"User"},"pull_request":{"number":4,"title":"Change","user":{"login":"alice","type":"User"},"base":{"ref":"main","repo":{"id":1,"full_name":"acme/api","clone_url":"https://github.com/acme/api.git"}},"head":{"ref":"topic","sha":"deadbeef","repo":{"id":1,"full_name":"acme/api","clone_url":"https://github.com/acme/api.git"}}}}`)
 	mac := hmac.New(sha256.New, []byte(cfg.GitHubWebhookSecret))
-	_, _ = mac.Write(payload)
-	req := httptest.NewRequest(http.MethodPost, "/webhook", bytes.NewReader(payload))
-	req.Header.Set("X-GitHub-Event", "pull_request")
-	req.Header.Set("X-Hub-Signature-256", "sha256="+hex.EncodeToString(mac.Sum(nil)))
-	rec := httptest.NewRecorder()
-	handler.ServeHTTP(rec, req)
-	if rec.Code != http.StatusAccepted || pool.QueueDepth() != 1 {
-		t.Fatalf("GitHub webhook did not enqueue: status=%d depth=%d body=%s", rec.Code, pool.QueueDepth(), rec.Body.String())
+	deliver := func(body []byte) *httptest.ResponseRecorder {
+		mac.Reset()
+		_, _ = mac.Write(body)
+		req := httptest.NewRequest(http.MethodPost, "/webhook", bytes.NewReader(body))
+		req.Header.Set("X-GitHub-Event", "pull_request")
+		req.Header.Set("X-Hub-Signature-256", "sha256="+hex.EncodeToString(mac.Sum(nil)))
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
+		return rec
+	}
+	queueDir := filepath.Join(cfg.DataDir, "review-queue")
+	if err := os.Rename(queueDir, queueDir+"-unavailable"); err != nil {
+		t.Fatal(err)
+	}
+	rec := deliver(payload)
+	if rec.Code != http.StatusServiceUnavailable || rec.Header().Get("Retry-After") != "30" ||
+		pool.QueueDepth() != 0 || !strings.Contains(rec.Body.String(), "review queue storage unavailable") {
+		t.Fatalf("webhook acknowledged an unsaved review: status=%d depth=%d body=%s", rec.Code, pool.QueueDepth(), rec.Body.String())
+	}
+	if err := os.Rename(queueDir+"-unavailable", queueDir); err != nil {
+		t.Fatal(err)
+	}
+	for _, delivery := range []string{"first", "repeat"} {
+		rec := deliver(payload)
+		if rec.Code != http.StatusAccepted || rec.Header().Get("Retry-After") != "" || pool.QueueDepth() != 1 {
+			t.Fatalf("%s delivery: status=%d depth=%d body=%s", delivery, rec.Code, pool.QueueDepth(), rec.Body.String())
+		}
+	}
+	newHead := bytes.Replace(payload, []byte("deadbeef"), []byte("feedface"), 1)
+	rec = deliver(newHead)
+	if rec.Code != http.StatusServiceUnavailable || rec.Header().Get("Retry-After") != "30" ||
+		pool.QueueDepth() != 1 || !strings.Contains(rec.Body.String(), "worker queue is full") {
+		t.Fatalf("expected overload response: status=%d depth=%d body=%s", rec.Code, pool.QueueDepth(), rec.Body.String())
+	}
+	rec = httptest.NewRecorder()
+	handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+	if !strings.Contains(rec.Body.String(), "codespider_queue_disk_errors_total 1\n") ||
+		!strings.Contains(rec.Body.String(), "codespider_queue_oldest_age_seconds ") ||
+		!strings.Contains(rec.Body.String(), `codespider_webhooks_total{event="pull_request",outcome="queue_full"} 1`) ||
+		!strings.Contains(rec.Body.String(), `codespider_webhooks_total{event="pull_request",outcome="queue_storage_error"} 1`) {
+		t.Fatalf("missing queue telemetry: %s", rec.Body.String())
+	}
+	rec = httptest.NewRecorder()
+	handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/status", nil))
+	var status struct {
+		QueueOldestAge float64         `json:"queue_oldest_age_seconds"`
+		QueueDisk      uint64          `json:"queue_disk_errors"`
+		Metrics        metrics.Summary `json:"metrics"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &status); err != nil || rec.Code != http.StatusOK ||
+		status.QueueOldestAge <= 0 || status.QueueDisk != 1 || status.Metrics.WebhooksDeferred != 2 {
+		t.Fatalf("unexpected status telemetry: status=%d body=%s (err: %v)", rec.Code, rec.Body.String(), err)
+	}
+	restarted := worker.NewPool(poolCfg)
+	if n, err := restarted.RestoreReviewQueue(cfg.DataDir, forgeAPIURL(cfg)); n != 1 || err != nil {
+		t.Fatalf("accepted webhook should restore one review: count=%d err=%v", n, err)
 	}
 
 	draft := []byte(`{"action":"opened","number":5,"repository":{"full_name":"acme/api"},"pull_request":{"number":5,"draft":true,"head":{"sha":"feedface"}}}`)
 	mac.Reset()
 	_, _ = mac.Write(draft)
-	req = httptest.NewRequest(http.MethodPost, "/webhook", bytes.NewReader(draft))
+	req := httptest.NewRequest(http.MethodPost, "/webhook", bytes.NewReader(draft))
 	req.Header.Set("X-GitHub-Event", "pull_request")
 	req.Header.Set("X-Hub-Signature-256", "sha256="+hex.EncodeToString(mac.Sum(nil)))
 	rec = httptest.NewRecorder()

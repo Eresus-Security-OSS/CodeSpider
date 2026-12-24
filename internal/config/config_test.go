@@ -54,6 +54,7 @@ alert:
 daemon:
   data_dir: "/var/lib/codespider"
   workers: 4
+  queue_size: 256
   reconcile_interval_seconds: 120
   log_level: "DEBUG"
 `
@@ -85,8 +86,75 @@ daemon:
 	if len(cfg.AgentDefaultSkills) != 2 || cfg.AgentDefaultSkills[0] != "security" || cfg.AgentDefaultSkills[1] != "testing" {
 		t.Fatalf("unexpected default skills: %#v", cfg.AgentDefaultSkills)
 	}
-	if cfg.Workers != 4 || cfg.LogLevel != "debug" || cfg.ReconcileInterval != 120*time.Second {
+	if cfg.Workers != 4 || cfg.QueueSize != 256 || cfg.LogLevel != "debug" || cfg.ReconcileInterval != 120*time.Second {
 		t.Fatalf("unexpected daemon config: %+v", cfg)
+	}
+}
+
+func TestReviewOperationsConfig(t *testing.T) {
+	cfg := Default()
+	if err := parseYAML(`
+daemon:
+  repo_concurrency: 3
+  daily_review_tokens: 5000
+  daily_review_seconds: 90
+alert:
+  webhook_url: "https://alerts.example.com/hook"
+  ops_interval_seconds: 15
+  ops_queue_age_seconds: 120
+  ops_upstream_streak: 4
+`, &cfg); err != nil {
+		t.Fatal(err)
+	}
+	if cfg.RepoConcurrency != 3 || cfg.DailyReviewTokens != 5000 || cfg.DailyReviewTime != 90*time.Second ||
+		cfg.OpsAlertInterval != 15*time.Second || cfg.OpsAlertQueueAge != 120*time.Second || cfg.OpsAlertUpstreamStreak != 4 {
+		t.Fatalf("operations settings were not applied: %+v", cfg)
+	}
+	for _, value := range []string{"-1", "10001"} {
+		cfg := Default()
+		if err := parseYAML("daemon:\n  repo_concurrency: "+value, &cfg); err == nil {
+			t.Fatalf("accepted invalid repo concurrency %s", value)
+		}
+	}
+	cfg.AlertWebhookURL = ""
+	if err := cfg.Validate(); err == nil || !strings.Contains(err.Error(), "alert.webhook_url") {
+		t.Fatalf("expected missing operations webhook error, got %v", err)
+	}
+}
+
+func TestQueueSizeConfig(t *testing.T) {
+	for _, tc := range []struct {
+		value string
+		want  int
+	}{
+		{"", 128},
+		{"1", 1},
+		{"10000", 10000},
+		{"0", 0},
+		{"-1", 0},
+		{"10001", 0},
+		{"128.5", 0},
+	} {
+		t.Run(tc.value, func(t *testing.T) {
+			content := "gitea:\n  base_url: https://gitea.example.com\n  token: token\n"
+			if tc.value != "" {
+				content += "daemon:\n  queue_size: " + tc.value + "\n"
+			}
+			path := filepath.Join(t.TempDir(), "codespider.yaml")
+			if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			cfg, err := LoadFromFile(path)
+			if tc.want == 0 {
+				if err == nil || !strings.Contains(err.Error(), "daemon.queue_size") {
+					t.Fatalf("expected queue size error, got %v", err)
+				}
+				return
+			}
+			if err != nil || cfg.QueueSize != tc.want {
+				t.Fatalf("queue size = %d, want %d (err: %v)", cfg.QueueSize, tc.want, err)
+			}
+		})
 	}
 }
 

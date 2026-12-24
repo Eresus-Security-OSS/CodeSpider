@@ -19,6 +19,34 @@ import (
 	"github.com/Eresus-Security-OSS/CodeSpider/internal/workspace"
 )
 
+func TestReviewSchedulerRoundRobinsRepositories(t *testing.T) {
+	pool := NewPool(Config{Workers: 3, QueueSize: 8, RepoConcurrency: 1})
+	for _, trigger := range []gitea.ReviewTrigger{
+		{Owner: "acme", Repo: "a", PRNumber: 1},
+		{Owner: "acme", Repo: "a", PRNumber: 2},
+		{Owner: "acme", Repo: "b", PRNumber: 3},
+	} {
+		if err := pool.Enqueue(trigger); err != nil {
+			t.Fatal(err)
+		}
+	}
+	first, ok := pool.dequeue(t.Context())
+	if !ok || first.Repo != "a" || first.PRNumber != 1 {
+		t.Fatalf("first job = %+v, want acme/a#1", first)
+	}
+	second, ok := pool.dequeue(t.Context())
+	if !ok || second.Repo != "b" || second.PRNumber != 3 {
+		t.Fatalf("second job = %+v, want acme/b#3 while a is at capacity", second)
+	}
+	pool.releaseRepository(first)
+	third, ok := pool.dequeue(t.Context())
+	if !ok || third.Repo != "a" || third.PRNumber != 2 {
+		t.Fatalf("third job = %+v, want next FIFO job acme/a#2", third)
+	}
+	pool.releaseRepository(second)
+	pool.releaseRepository(third)
+}
+
 func TestSupersedingClearActiveDoesNotDeleteNewerJob(t *testing.T) {
 	pool := NewPool(Config{})
 	prKey := "acme/api#1"
@@ -111,7 +139,7 @@ func TestWorkerHelpCommandAndReconcileOnce(t *testing.T) {
 	})
 
 	// Test /help fast-path directly
-	pool.handleTrigger(context.Background(), 1, gitea.ReviewTrigger{
+	_, _ = pool.runJob(context.Background(), 1, gitea.ReviewTrigger{
 		Kind:      "comment_reply",
 		Command:   "help",
 		Owner:     "acme",
@@ -128,10 +156,13 @@ func TestWorkerHelpCommandAndReconcileOnce(t *testing.T) {
 	if enqueued != 1 {
 		t.Fatalf("expected 1 enqueued PR, got %d", enqueued)
 	}
+	if added := pool.ReconcileOnce(context.Background(), []string{"acme/api"}); added != 0 {
+		t.Fatalf("reconciliation reported %d new jobs for an already queued commit", added)
+	}
 	if pool.QueueDepth() != 1 {
 		t.Fatalf("expected QueueDepth 1, got %d", pool.QueueDepth())
 	}
-	tr := <-pool.queue
+	tr, _ := pool.dequeue(context.Background())
 	if tr.PRNumber != 10 || !strings.EqualFold(tr.HeadSHA, "deadbeef") {
 		t.Fatalf("unexpected reconciled trigger: %+v", tr)
 	}
@@ -285,8 +316,8 @@ func TestReconcileOnceMarksForkPRs(t *testing.T) {
 	if n := pool.ReconcileOnce(context.Background(), []string{"acme/api"}); n != 2 {
 		t.Fatalf("expected 2 enqueued PRs, got %d", n)
 	}
-	t1 := <-pool.queue
-	t2 := <-pool.queue
+	t1, _ := pool.dequeue(context.Background())
+	t2, _ := pool.dequeue(context.Background())
 	if t1.PRNumber != 10 || !t1.IsFork {
 		t.Fatalf("expected PR #10 from fork to have IsFork=true, got %+v", t1)
 	}
@@ -310,6 +341,9 @@ func TestAutomaticReviewLifecyclePersistsQueueAndWebhookOutcomes(t *testing.T) {
 	}
 	if err := pool.Enqueue(trigger); err != nil {
 		t.Fatalf("enqueue failed: %v", err)
+	}
+	if err := pool.Enqueue(trigger); err != nil {
+		t.Fatalf("duplicate should be accepted even when queue is full: %v", err)
 	}
 	full := trigger
 	full.PRNumber = 8
@@ -352,6 +386,77 @@ func TestAutomaticReviewLifecyclePersistsQueueAndWebhookOutcomes(t *testing.T) {
 	}
 }
 
+func TestRunningCommitCoalescesUntilReviewFinishes(t *testing.T) {
+	diffStarted := make(chan struct{})
+	failDiff := make(chan struct{})
+	forge := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/v1/repos/acme/api/pulls/7.diff" {
+			w.WriteHeader(http.StatusOK)
+			return
+		}
+		close(diffStarted)
+		select {
+		case <-failDiff:
+			w.WriteHeader(http.StatusServiceUnavailable)
+		case <-r.Context().Done():
+		}
+	}))
+	defer forge.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	pool := NewPool(Config{
+		QueueSize: 3,
+		Gitea:     gitea.NewClient(forge.URL, "tok"),
+		Metrics:   metrics.NewCollector(),
+	})
+	trigger := gitea.ReviewTrigger{
+		Kind: "pr_review", Owner: "acme", Repo: "api", PRNumber: 7, HeadSHA: "sha-running",
+		CloneURL: forge.URL, PRTitle: "Change",
+	}
+	if err := pool.Enqueue(trigger); err != nil {
+		t.Fatal(err)
+	}
+	queued, _ := pool.dequeue(context.Background())
+	finished := make(chan struct{})
+	go func() {
+		pool.handleTrigger(ctx, 1, queued)
+		close(finished)
+	}()
+
+	select {
+	case <-diffStarted:
+	case <-ctx.Done():
+		t.Fatal("review did not reach the forge")
+	}
+	if err := pool.Enqueue(trigger); err != nil || pool.QueueDepth() != 0 {
+		t.Fatalf("duplicate while running: err=%v depth=%d", err, pool.QueueDepth())
+	}
+	newHead := trigger
+	newHead.HeadSHA = "sha-new-head"
+	if err := pool.Enqueue(newHead); err != nil {
+		t.Fatal(err)
+	}
+	manual := trigger
+	manual.Command = "force_review"
+	if err := pool.Enqueue(manual); err != nil {
+		t.Fatal(err)
+	}
+	if depth := pool.QueueDepth(); depth != 2 {
+		t.Fatalf("new commit and manual request should each use a queue slot; depth=%d", depth)
+	}
+
+	close(failDiff)
+	select {
+	case <-finished:
+	case <-ctx.Done():
+		t.Fatal("review did not finish")
+	}
+	if err := pool.Enqueue(trigger); err != nil || pool.QueueDepth() != 3 {
+		t.Fatalf("failed commit must be eligible for retry: err=%v depth=%d", err, pool.QueueDepth())
+	}
+}
+
 func TestPausedAutomaticReviewLifecycle(t *testing.T) {
 	st, err := store.Open(t.TempDir())
 	if err != nil {
@@ -371,7 +476,8 @@ func TestPausedAutomaticReviewLifecycle(t *testing.T) {
 	if err := pool.Enqueue(trigger); err != nil {
 		t.Fatal(err)
 	}
-	pool.handleTrigger(context.Background(), 1, <-pool.queue)
+	queued, _ := pool.dequeue(context.Background())
+	pool.handleTrigger(context.Background(), 1, queued)
 
 	runs := st.RecentRuns()
 	if len(runs) != 3 {
