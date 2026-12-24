@@ -5,6 +5,7 @@ package opsintel
 import (
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -36,18 +37,29 @@ type Correlator struct {
 	allowLLMSharing bool
 }
 
+// MaxTelemetryFileSize is the maximum size of an optional telemetry JSON snapshot.
+const MaxTelemetryFileSize = 4 << 20
+
 // Load reads an optional JSON telemetry snapshot file and scrubs secrets/PII from all fields.
 func Load(path string, allowLLMSharing bool) (*Correlator, error) {
 	c := &Correlator{allowLLMSharing: allowLLMSharing}
 	if strings.TrimSpace(path) == "" {
 		return c, nil
 	}
-	raw, err := os.ReadFile(path)
+	file, err := os.Open(path)
 	if err != nil {
 		if os.IsNotExist(err) {
 			return c, nil
 		}
 		return nil, err
+	}
+	defer file.Close()
+	raw, err := io.ReadAll(io.LimitReader(file, MaxTelemetryFileSize+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(raw) > MaxTelemetryFileSize {
+		return nil, fmt.Errorf("telemetry %s exceeds maximum size of %d bytes", path, MaxTelemetryFileSize)
 	}
 	var signals []Signal
 	if err := json.Unmarshal(raw, &signals); err != nil {
