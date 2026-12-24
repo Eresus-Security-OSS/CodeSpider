@@ -55,6 +55,7 @@ func TestDeadLetterOperatorAuthorization(t *testing.T) {
 		{"", "", http.MethodGet, "/api/dead-letters", http.StatusNotFound},
 		{"test-token", "", http.MethodGet, "/api/dead-letters", http.StatusUnauthorized},
 		{"test-token", "", http.MethodPost, "/api/dead-letters/requeue", http.StatusUnauthorized},
+		{"test-token", "", http.MethodPost, "/api/dead-letters/dismiss", http.StatusUnauthorized},
 		{"test-token", "Bearer test-token", http.MethodGet, "/api/dead-letters", http.StatusOK},
 	} {
 		mux := http.NewServeMux()

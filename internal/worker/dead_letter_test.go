@@ -51,12 +51,17 @@ func TestDeadLetterStorePersistsOnlySafeReviewIdentity(t *testing.T) {
 	if got := q.ListDeadLetters(); len(got) != 1 || got[0].Owner != "acme" {
 		t.Fatalf("restored dead letters: %+v", got)
 	}
-	q.forgetDeadLetter(trigger)
+	if err := q.DismissDeadLetter(trigger.Owner, trigger.Repo, trigger.PRNumber, trigger.HeadSHA); err != nil {
+		t.Fatal(err)
+	}
 	if q.isDeadLetter(trigger) || len(q.ListDeadLetters()) != 0 {
-		t.Fatal("forgotten dead letter remained active")
+		t.Fatal("dismissed dead letter remained active")
 	}
 	if _, err := os.Stat(paths[0]); !os.IsNotExist(err) {
 		t.Fatalf("dead-letter file still exists: %v", err)
+	}
+	if err := q.DismissDeadLetter(trigger.Owner, trigger.Repo, trigger.PRNumber, trigger.HeadSHA); !os.IsNotExist(err) {
+		t.Fatalf("second dismissal error = %v, want not-exist", err)
 	}
 }
 

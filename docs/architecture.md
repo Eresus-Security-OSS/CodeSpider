@@ -50,3 +50,4 @@ Configured Forge REST API (internal/provider)
 - `internal/metrics`: Thread-safe counters and Prometheus/JSON metric snapshots.
 - `internal/store`: Atomic JSON persistence (`data/state.json`) for reviewed SHAs and recent run history.
 - `internal/worker`: Concurrent worker pool with per-PR cancellation, periodic reconciler, and status reporting.
+  Operator API: `POST /api/dead-letters/dismiss` accepts an exact `{owner, repo, pr_number, head_sha}` identity and permanently removes only that exhausted review. It returns conflict while that identity remains queued or running.

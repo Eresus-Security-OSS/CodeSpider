@@ -239,6 +239,35 @@ func (p *Pool) ListDeadLettersPage(offset, limit int) ([]DeadLetter, int) {
 // ErrDeadLetterIneligible indicates that a dead letter no longer qualifies for replay.
 var ErrDeadLetterIneligible = errors.New("dead letter is not eligible for replay")
 
+// ErrDeadLetterActive indicates that the review is still queued or running.
+var ErrDeadLetterActive = errors.New("dead letter is still active")
+
+// DismissDeadLetter removes one exhausted review by its exact identity. It
+// refuses to remove a review while that identity is queued or running.
+func (p *Pool) DismissDeadLetter(owner, repo string, number int64, sha string) error {
+	if p.deadLetters == nil {
+		return errors.New("dead letter ledger unavailable")
+	}
+	key := reviewQueueKey{owner: owner, repo: repo, number: number, sha: sha}
+	p.historyMu.Lock()
+	defer p.historyMu.Unlock()
+	if _, active := p.inFlight[key]; active {
+		return ErrDeadLetterActive
+	}
+	s := p.deadLetters
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	item, exists := s.entries[key]
+	if !exists {
+		return os.ErrNotExist
+	}
+	if err := os.Remove(filepath.Join(s.dir, deadLetterFilename(item))); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	delete(s.entries, key)
+	return nil
+}
+
 // RequeueDeadLetter replays only an automatic review, and only while the live PR
 // still points at the exhausted SHA. It deliberately does not accept commands.
 func (p *Pool) RequeueDeadLetter(ctx context.Context, owner, repo string, number int64, sha string) error {

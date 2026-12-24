@@ -101,6 +101,49 @@ func RegisterDeadLetterAPI(mux *http.ServeMux, adminToken string, pool *worker.P
 			http.Error(w, "dead letter replay failed", http.StatusBadGateway)
 		}
 	}))
+	mux.HandleFunc("/api/dead-letters/dismiss", requireAdminToken(adminToken, func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			w.Header().Set("Allow", http.MethodPost)
+			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		mediaType, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
+		if err != nil || !strings.EqualFold(mediaType, "application/json") {
+			http.Error(w, "application/json required", http.StatusUnsupportedMediaType)
+			return
+		}
+		var req struct {
+			Owner    string `json:"owner"`
+			Repo     string `json:"repo"`
+			PRNumber int64  `json:"pr_number"`
+			HeadSHA  string `json:"head_sha"`
+		}
+		dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096))
+		if err := dec.Decode(&req); err != nil {
+			writeDeadLetterDecodeError(w, err)
+			return
+		}
+		var trailing any
+		if err := dec.Decode(&trailing); err != io.EOF {
+			writeDeadLetterDecodeError(w, err)
+			return
+		}
+		if strings.TrimSpace(req.Owner) == "" || strings.TrimSpace(req.Repo) == "" || req.PRNumber <= 0 || strings.TrimSpace(req.HeadSHA) == "" {
+			http.Error(w, "invalid dead letter identifier", http.StatusBadRequest)
+			return
+		}
+		err = pool.DismissDeadLetter(req.Owner, req.Repo, req.PRNumber, req.HeadSHA)
+		switch {
+		case err == nil:
+			w.WriteHeader(http.StatusNoContent)
+		case errors.Is(err, worker.ErrDeadLetterActive):
+			http.Error(w, "dead letter is still active", http.StatusConflict)
+		case errors.Is(err, os.ErrNotExist):
+			http.Error(w, "dead letter not found", http.StatusNotFound)
+		default:
+			http.Error(w, "dead letter dismissal failed", http.StatusInternalServerError)
+		}
+	}))
 }
 
 func writeDeadLetterDecodeError(w http.ResponseWriter, err error) {
