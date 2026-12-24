@@ -49,6 +49,26 @@ func TestLoadJSONLScannerErrorHasPhysicalLineContext(t *testing.T) {
 	}
 }
 
+func TestRunWithModeRejectsUnsupportedAndMissingPredictor(t *testing.T) {
+	cases := []struct {
+		name      string
+		mode      string
+		predictor PredictorFunc
+		want      string
+	}{
+		{name: "unknown mode", mode: "mystery", want: `unsupported benchmark mode "mystery"`},
+		{name: "llm-only without predictor", mode: "llm-only", want: `benchmark mode "llm-only" requires a predictor`},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := RunWithMode("fixture.jsonl", tc.mode, nil, tc.predictor)
+			if err == nil || err.Error() != tc.want {
+				t.Fatalf("RunWithMode error = %v, want %q", err, tc.want)
+			}
+		})
+	}
+}
+
 func TestRunOfflineBenchmarkSuite(t *testing.T) {
 	path := filepath.Join("..", "..", "testdata", "benchmarks", "local_suite.jsonl")
 	cases, err := LoadJSONL(path)

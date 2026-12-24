@@ -102,6 +102,12 @@ func RunOffline(datasetName string, cases []Case) (Summary, error) {
 
 // RunWithMode evaluates deterministic-only, llm-only, or hybrid mode with Wilson 95% confidence intervals.
 func RunWithMode(datasetName, mode string, cases []Case, llmPredictor PredictorFunc) (Summary, error) {
+	if mode != "offline-deterministic" && mode != "deterministic-only" && mode != "llm-only" && mode != "hybrid" {
+		return Summary{}, fmt.Errorf("unsupported benchmark mode %q", mode)
+	}
+	if mode == "llm-only" && llmPredictor == nil {
+		return Summary{}, fmt.Errorf("benchmark mode %q requires a predictor", mode)
+	}
 	sum := Summary{
 		Dataset:    datasetName,
 		Split:      strings.TrimSuffix(filepath.Base(datasetName), ".jsonl"),
