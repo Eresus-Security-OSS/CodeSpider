@@ -561,18 +561,23 @@ func serveSSE(w http.ResponseWriter, r *http.Request, broker *events.Broker) {
 		return
 	}
 
-	for _, ev := range broker.Recent() {
+	if r.URL.Query().Get("once") == "1" {
+		for _, ev := range broker.Recent() {
+			if b, err := json.Marshal(ev); err == nil {
+				_, _ = fmt.Fprintf(w, "data: %s\n\n", b)
+			}
+		}
+		flusher.Flush()
+		return
+	}
+
+	history, ch := broker.SubscribeWithHistory(r.Context())
+	for _, ev := range history {
 		if b, err := json.Marshal(ev); err == nil {
 			_, _ = fmt.Fprintf(w, "data: %s\n\n", b)
 		}
 	}
 	flusher.Flush()
-
-	if r.URL.Query().Get("once") == "1" {
-		return
-	}
-
-	ch := broker.Subscribe(r.Context())
 	for {
 		select {
 		case <-r.Context().Done():
