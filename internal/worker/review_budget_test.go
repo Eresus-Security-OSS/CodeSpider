@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -137,6 +138,63 @@ func TestReviewBudgetZeroDimensionIsUnlimited(t *testing.T) {
 	}
 	if p.budget.blocked("repo-b") {
 		t.Fatal("independent repository was blocked")
+	}
+}
+
+func TestReviewBudgetRejectsRecordLargerThanReadLimit(t *testing.T) {
+	dir := t.TempDir()
+	recordPath := filepath.Join(dir, "review-budget.json")
+	if err := os.WriteFile(recordPath, []byte(strings.Repeat("x", maxReviewBudgetRecordBytes+1)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	p := &Pool{}
+	if err := p.openReviewBudget(dir, 10, time.Second); err == nil || err.Error() != "review budget record is too large" {
+		t.Fatalf("oversized record error = %v", err)
+	}
+}
+
+func TestReviewBudgetPersistenceLimitPreservesUsageAndFile(t *testing.T) {
+	dir := t.TempDir()
+	p := &Pool{}
+	if err := p.openReviewBudget(dir, 10, time.Second); err != nil {
+		t.Fatal(err)
+	}
+	recordPath := filepath.Join(dir, "review-budget.json")
+	if err := p.budget.persistLocked(p.budget.repos); err != nil {
+		t.Fatal(err)
+	}
+	originalFile, err := os.ReadFile(recordPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	p.budget.mu.Lock()
+	p.budget.repos = make(map[string]reviewBudgetUsage, 6000)
+	for i := range 6000 {
+		p.budget.repos[strings.Repeat("r", 200)+string(rune(i+1))] = reviewBudgetUsage{TokensUsed: 1}
+	}
+	before := p.budget.repos
+	p.budget.mu.Unlock()
+	res := budgetReservation{day: p.budget.day, repo: "new/repo"}
+	if err := p.budget.finish(res, 5, time.Second); err == nil || err.Error() != "review budget record is too large" {
+		t.Fatalf("oversized persistence error = %v", err)
+	}
+
+	p.budget.mu.Lock()
+	if _, exists := p.budget.repos["new/repo"]; exists {
+		t.Fatal("failed persistence changed in-process usage")
+	}
+	if len(p.budget.repos) != len(before) {
+		t.Fatalf("in-process usage count = %d, want %d", len(p.budget.repos), len(before))
+	}
+	p.budget.mu.Unlock()
+	persisted, err := os.ReadFile(recordPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(persisted) != string(originalFile) {
+		t.Fatal("failed persistence replaced the existing ledger")
 	}
 }
 
