@@ -49,6 +49,29 @@ func TestLoadJSONLScannerErrorHasPhysicalLineContext(t *testing.T) {
 	}
 }
 
+func TestMaterializeFilesRejectsUnsafeAndAliasedPaths(t *testing.T) {
+	cases := []struct {
+		name  string
+		files map[string]string
+		want  string
+	}{
+		{name: "parent traversal", files: map[string]string{"../outside.go": "package outside"}, want: `benchmark file path "../outside.go" is not local`},
+		{name: "absolute", files: map[string]string{filepath.Join(string(filepath.Separator), "outside.go"): "package outside"}, want: "is not local"},
+		{name: "normalized alias", files: map[string]string{"pkg/../main.go": "package main", "main.go": "package main"}, want: `resolve to the same location`},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			dir, err := materializeFiles(tc.files)
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("materializeFiles error = %v, want substring %q", err, tc.want)
+			}
+			if dir != "" {
+				t.Fatalf("materializeFiles returned directory %q on error", dir)
+			}
+		})
+	}
+}
+
 func TestRunWithModeRejectsUnsupportedAndMissingPredictor(t *testing.T) {
 	cases := []struct {
 		name      string

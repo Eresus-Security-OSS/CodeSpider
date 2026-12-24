@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"sort"
 	"strings"
 	"time"
 
@@ -272,21 +273,35 @@ func materializeFiles(files map[string]string) (string, error) {
 	if len(files) == 0 {
 		return "", nil
 	}
+	paths := make([]string, 0, len(files))
+	for path := range files {
+		paths = append(paths, path)
+	}
+	sort.Strings(paths)
+
 	dir, err := os.MkdirTemp("", "codespider-bench-*")
 	if err != nil {
 		return "", err
 	}
-	for rel, content := range files {
+	seen := make(map[string]string, len(paths))
+	for _, rel := range paths {
 		clean := filepath.Clean(rel)
-		if filepath.IsAbs(clean) || strings.HasPrefix(clean, "..") {
-			continue
+		if !filepath.IsLocal(clean) {
+			_ = os.RemoveAll(dir)
+			return "", fmt.Errorf("benchmark file path %q is not local", rel)
 		}
+		if previous, exists := seen[clean]; exists {
+			_ = os.RemoveAll(dir)
+			return "", fmt.Errorf("benchmark file paths %q and %q resolve to the same location", previous, rel)
+		}
+		seen[clean] = rel
+
 		dst := filepath.Join(dir, clean)
 		if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
 			_ = os.RemoveAll(dir)
 			return "", err
 		}
-		if err := os.WriteFile(dst, []byte(content), 0o644); err != nil {
+		if err := os.WriteFile(dst, []byte(files[rel]), 0o644); err != nil {
 			_ = os.RemoveAll(dir)
 			return "", err
 		}
