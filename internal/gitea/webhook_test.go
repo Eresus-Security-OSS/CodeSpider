@@ -93,6 +93,42 @@ func TestWebhookReportsTemporaryAdmissionFailures(t *testing.T) {
 	}
 }
 
+func TestWebhookBodySizeLimit(t *testing.T) {
+	const secret = "webhook-fixture"
+	prefix := []byte(`{"action":"opened","repository":{"full_name":"acme/api"},"pull_request":{"number":42,"head":{"sha":"deadbeef"}},"padding":"`)
+	suffix := []byte(`"}`)
+	exact := append(append([]byte(nil), prefix...), bytes.Repeat([]byte("x"), maxWebhookBody-len(prefix)-len(suffix))...)
+	exact = append(exact, suffix...)
+	if len(exact) != maxWebhookBody {
+		t.Fatalf("exact payload size = %d, want %d", len(exact), maxWebhookBody)
+	}
+
+	var events []string
+	h := &WebhookHandler{
+		Secret: secret,
+		OnTrigger: func(ReviewTrigger) error { return nil },
+		OnEvent: func(_, outcome string) { events = append(events, outcome) },
+	}
+	req := httptest.NewRequest(http.MethodPost, "/webhook", bytes.NewReader(exact))
+	req.Header.Set("X-Gitea-Event", "pull_request")
+	req.Header.Set("X-Gitea-Signature", signPayload(secret, exact))
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusAccepted || len(events) != 1 || events[0] != "accepted" {
+		t.Fatalf("exact-limit status=%d events=%v body=%q", rec.Code, events, rec.Body.String())
+	}
+
+	oversized := append(append([]byte(nil), exact...), ' ')
+	events = nil
+	req = httptest.NewRequest(http.MethodPost, "/webhook", bytes.NewReader(oversized))
+	req.Header.Set("X-Gitea-Event", "pull_request")
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusRequestEntityTooLarge || len(events) != 1 || events[0] != "rejected" {
+		t.Fatalf("over-limit status=%d events=%v body=%q", rec.Code, events, rec.Body.String())
+	}
+}
+
 func TestWebhookRejectsBadSignature(t *testing.T) {
 	h := &WebhookHandler{Secret: "top-secret"}
 	req := httptest.NewRequest(http.MethodPost, "/webhook", bytes.NewReader([]byte(`{}`)))

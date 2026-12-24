@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -264,7 +265,7 @@ func (s *Store) RelevantContext(repo string, changedPaths []string) string {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 
-	var rules []string
+	var approvedRules []PolicyRule
 	for _, r := range s.state.Rules {
 		if r.ExpiresAt != nil && now.After(*r.ExpiresAt) {
 			continue
@@ -272,6 +273,13 @@ func (s *Store) RelevantContext(repo string, changedPaths []string) string {
 		if r.Repo != "*" && !strings.EqualFold(r.Repo, repo) {
 			continue
 		}
+		approvedRules = append(approvedRules, r)
+	}
+	sort.Slice(approvedRules, func(i, j int) bool {
+		return approvedRules[i].ID < approvedRules[j].ID
+	})
+	rules := make([]string, 0, len(approvedRules))
+	for _, r := range approvedRules {
 		rules = append(rules, fmt.Sprintf("- [%s v%d] %s", r.ID, r.Version, r.Instruction))
 	}
 

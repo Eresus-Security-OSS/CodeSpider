@@ -9,6 +9,87 @@ import (
 	"github.com/Eresus-Security-OSS/CodeSpider/internal/security"
 )
 
+func TestMarshalSARIFLocationURIsAndRanges(t *testing.T) {
+	findings := []evidence.Finding{
+		{RuleID: "space", Path: "src/a file.go", StartLine: 3, EndLine: 5},
+		{RuleID: "hash", Path: "src/a#b.go", StartLine: 4, EndLine: 4},
+		{RuleID: "percent", Path: "src/100%.go", StartLine: 5, EndLine: 6},
+		{RuleID: "unicode", Path: "src/café.go", StartLine: 6, EndLine: 8},
+		{RuleID: "bad-range", Path: "src/range.go", StartLine: 9, EndLine: 7},
+		{RuleID: "valid-range", Path: "src/valid.go", StartLine: 10, EndLine: 12},
+		{RuleID: "pathless", StartLine: 2, EndLine: 3},
+	}
+	secrets := []security.Finding{{Kind: "key"}, {File: "src/secret key", Kind: "key", Line: 2}}
+
+	raw, err := Marshal(findings, secrets)
+	if err != nil {
+		t.Fatalf("Marshal failed: %v", err)
+	}
+
+	var doc struct {
+		Runs []struct {
+			Results []struct {
+				RuleID    string `json:"ruleId"`
+				Locations []struct {
+					PhysicalLocation struct {
+						ArtifactLocation struct {
+							URI string `json:"uri"`
+						} `json:"artifactLocation"`
+						Region *struct {
+							StartLine int64  `json:"startLine"`
+							EndLine   *int64 `json:"endLine"`
+						} `json:"region"`
+					} `json:"physicalLocation"`
+				} `json:"locations"`
+			} `json:"results"`
+		} `json:"runs"`
+	}
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		t.Fatalf("invalid SARIF JSON: %v", err)
+	}
+	results := doc.Runs[0].Results
+	wantURIs := map[int]string{
+		0: "src/a%20file.go",
+		1: "src/a%23b.go",
+		2: "src/100%25.go",
+		3: "src/caf%C3%A9.go",
+		4: "src/range.go",
+		5: "src/valid.go",
+		8: "src/secret%20key",
+	}
+	for i, got := range results {
+		wantURI, hasLocation := wantURIs[i]
+		if !hasLocation {
+			if len(got.Locations) != 0 {
+				t.Errorf("%s unexpectedly has a location: %+v", got.RuleID, got.Locations)
+			}
+			continue
+		}
+		if len(got.Locations) != 1 {
+			t.Errorf("%s has %d locations, want 1", got.RuleID, len(got.Locations))
+			continue
+		}
+		physical := got.Locations[0].PhysicalLocation
+		if physical.ArtifactLocation.URI != wantURI {
+			t.Errorf("%s URI = %q, want %q", got.RuleID, physical.ArtifactLocation.URI, wantURI)
+		}
+	}
+	for _, got := range results {
+		if got.RuleID == "bad-range" && len(got.Locations) == 1 {
+			region := got.Locations[0].PhysicalLocation.Region
+			if region == nil || region.StartLine != 9 || region.EndLine != nil {
+				t.Errorf("bad range = %+v, want start 9 with omitted end", region)
+			}
+		}
+		if got.RuleID == "valid-range" && len(got.Locations) == 1 {
+			region := got.Locations[0].PhysicalLocation.Region
+			if region == nil || region.StartLine != 10 || region.EndLine == nil || *region.EndLine != 12 {
+				t.Errorf("valid range = %+v, want 10-12", region)
+			}
+		}
+	}
+}
+
 func TestMarshalSARIF(t *testing.T) {
 	raw, err := Marshal([]evidence.Finding{{
 		RuleID:      "CS-SEC-001",

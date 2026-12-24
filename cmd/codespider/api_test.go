@@ -1,0 +1,71 @@
+package main
+
+import (
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"testing"
+
+	"github.com/Eresus-Security-OSS/CodeSpider/internal/store"
+)
+
+func TestReviewsAPIPaginationReportsEffectiveBounds(t *testing.T) {
+	reviews, err := store.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := 1; i <= 3; i++ {
+		if err := reviews.RecordRun(store.RunRecord{PRKey: fmt.Sprintf("owner/repo#%d", i), Status: "success"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	for _, tc := range []struct {
+		name       string
+		query      string
+		wantOffset int
+		wantLimit  int
+		wantItems  []string
+	}{
+		{name: "bounded page", query: "?offset=1&limit=1", wantOffset: 1, wantLimit: 1, wantItems: []string{"owner/repo#2"}},
+		{name: "invalid bounds use store defaults", query: "?offset=-1&limit=101", wantOffset: 0, wantLimit: 25, wantItems: []string{"owner/repo#3", "owner/repo#2", "owner/repo#1"}},
+		{name: "empty page is an array", query: "?offset=3&limit=1", wantOffset: 3, wantLimit: 1, wantItems: []string{}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			mux := http.NewServeMux()
+			registerOperationsAPI(mux, "test-token", apiDeps{store: reviews})
+			req := httptest.NewRequest(http.MethodGet, "/api/reviews"+tc.query, nil)
+			req.Header.Set("Authorization", "Bearer test-token")
+			rec := httptest.NewRecorder()
+			mux.ServeHTTP(rec, req)
+			if rec.Code != http.StatusOK {
+				t.Fatalf("status=%d want=%d body=%q", rec.Code, http.StatusOK, rec.Body.String())
+			}
+
+			var response struct {
+				Total  int                `json:"total"`
+				Offset int                `json:"offset"`
+				Limit  int                `json:"limit"`
+				Items  []store.RunRecord `json:"items"`
+			}
+			if err := json.Unmarshal(rec.Body.Bytes(), &response); err != nil {
+				t.Fatal(err)
+			}
+			if response.Total != 3 || response.Offset != tc.wantOffset || response.Limit != tc.wantLimit {
+				t.Fatalf("metadata total=%d offset=%d limit=%d", response.Total, response.Offset, response.Limit)
+			}
+			if response.Items == nil {
+				t.Fatal("items is null; want an array")
+			}
+			if len(response.Items) != len(tc.wantItems) {
+				t.Fatalf("got %d items, want %d", len(response.Items), len(tc.wantItems))
+			}
+			for i, want := range tc.wantItems {
+				if response.Items[i].PRKey != want {
+					t.Errorf("items[%d].pr_key=%q want=%q", i, response.Items[i].PRKey, want)
+				}
+			}
+		})
+	}
+}

@@ -3,6 +3,7 @@ package worker
 import (
 	"encoding/json"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -67,11 +68,19 @@ func (p *Pool) openReviewBudget(dir string, tokens int64, duration time.Duration
 		return err
 	}
 	b.day = utcBudgetDay(time.Now())
-	data, err := os.ReadFile(b.path)
+	f, err := os.Open(b.path)
 	if err != nil && !os.IsNotExist(err) {
 		return err
 	}
 	if err == nil {
+		data, readErr := io.ReadAll(io.LimitReader(f, maxReviewBudgetRecordBytes+1))
+		closeErr := f.Close()
+		if readErr != nil {
+			return readErr
+		}
+		if closeErr != nil {
+			return closeErr
+		}
 		if len(data) > maxReviewBudgetRecordBytes {
 			return errors.New("review budget record is too large")
 		}
@@ -184,8 +193,16 @@ func (b *reviewBudget) finishAt(res budgetReservation, tokens int, duration time
 	usage := b.repos[res.repo]
 	usage.TokensUsed = saturatingAdd(usage.TokensUsed, int64(tokens))
 	usage.DurationUsedMs = saturatingAdd(usage.DurationUsedMs, duration.Milliseconds())
-	b.repos[res.repo] = usage
-	return b.persistLocked()
+	repos := make(map[string]reviewBudgetUsage, len(b.repos)+1)
+	for repo, current := range b.repos {
+		repos[repo] = current
+	}
+	repos[res.repo] = usage
+	if err := b.persistLocked(repos); err != nil {
+		return err
+	}
+	b.repos = repos
+	return nil
 }
 
 func saturatingAdd(a, c int64) int64 {
@@ -195,10 +212,13 @@ func saturatingAdd(a, c int64) int64 {
 	return a + c
 }
 
-func (b *reviewBudget) persistLocked() error {
-	data, err := json.Marshal(reviewBudgetRecord{Day: b.day, Repos: b.repos})
+func (b *reviewBudget) persistLocked(repos map[string]reviewBudgetUsage) error {
+	data, err := json.Marshal(reviewBudgetRecord{Day: b.day, Repos: repos})
 	if err != nil {
 		return err
+	}
+	if len(data) > maxReviewBudgetRecordBytes {
+		return errors.New("review budget record is too large")
 	}
 	f, err := os.CreateTemp(filepath.Dir(b.path), ".review-budget-")
 	if err != nil {

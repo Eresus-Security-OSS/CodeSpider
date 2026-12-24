@@ -68,7 +68,7 @@ are also used for HTTPS git operations.
 | `alert.ops_interval_seconds` | `0` (off) | No | Operations alert check interval. Requires `alert.webhook_url`. |
 | `alert.ops_queue_age_seconds` | `0` (off) | No | Alert threshold for sustained queue age. |
 | `alert.ops_upstream_streak` | `0` (off) | No | Consecutive upstream failures that trigger an alert. |
-| `daemon.reconcile_interval_seconds` | `300` | No | Interval for periodic reconciliation |
+| `daemon.reconcile_interval_seconds` | `300` | No | Interval for periodic reconciliation; `0` disables it. Maximum: `9223372036` seconds (the largest whole-second duration representable by Go's `time.Duration`). |
 | `daemon.update_check_hours` | `0` (off) | No | Hours between checks for a newer release tag on `api.github.com`. `0` disables it, so the daemon makes no outbound update calls. When enabled, a newer release is logged once and exposed under `update` in `/status`. Needs a release or image build that stamps a version (see below); development builds are never compared. |
 | `daemon.log_level` | `info` | No | Log level (`debug`, `info`, `warn`, `error`) |
 

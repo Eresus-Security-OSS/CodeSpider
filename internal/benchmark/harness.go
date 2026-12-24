@@ -4,7 +4,9 @@ package benchmark
 
 import (
 	"bufio"
+	"bytes"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -74,18 +76,23 @@ func LoadJSONL(path string) ([]Case, error) {
 	var cases []Case
 	sc := bufio.NewScanner(f)
 	sc.Buffer(make([]byte, 64*1024), 4*1024*1024)
+	lineNumber := 0
 	for sc.Scan() {
-		line := strings.TrimSpace(sc.Text())
-		if line == "" || strings.HasPrefix(line, "#") {
+		lineNumber++
+		line := bytes.TrimSpace(sc.Bytes())
+		if len(line) == 0 || line[0] == '#' {
 			continue
 		}
 		var c Case
-		if err := json.Unmarshal([]byte(line), &c); err != nil {
-			return nil, err
+		if err := json.Unmarshal(line, &c); err != nil {
+			return nil, fmt.Errorf("%s:%d: decode JSONL: %w", path, lineNumber, err)
 		}
 		cases = append(cases, c)
 	}
-	return cases, sc.Err()
+	if err := sc.Err(); err != nil {
+		return nil, fmt.Errorf("%s:%d: read JSONL: %w", path, lineNumber+1, err)
+	}
+	return cases, nil
 }
 
 // RunOffline evaluates CodeSpider's deterministic analysis + secret scanner across cases.

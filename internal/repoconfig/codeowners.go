@@ -46,7 +46,7 @@ func LoadCodeOwnersFrom(read FileReader) []OwnerRule {
 }
 
 // MatchCodeOwners evaluates rules against changedPaths (last matching rule wins)
-// and returns sorted, deduplicated usernames excluding any entries in excludeUsers.
+// and returns sorted, case-insensitively deduplicated usernames excluding any entries in excludeUsers.
 func MatchCodeOwners(rules []OwnerRule, changedPaths []string, excludeUsers ...string) []string {
 	if len(rules) == 0 || len(changedPaths) == 0 {
 		return nil
@@ -58,7 +58,7 @@ func MatchCodeOwners(rules []OwnerRule, changedPaths []string, excludeUsers ...s
 		}
 	}
 
-	selected := make(map[string]struct{})
+	selected := make(map[string]string)
 	for _, p := range changedPaths {
 		var matchedOwners []string
 		for _, r := range rules {
@@ -67,14 +67,17 @@ func MatchCodeOwners(rules []OwnerRule, changedPaths []string, excludeUsers ...s
 			}
 		}
 		for _, owner := range matchedOwners {
-			if !excluded[strings.ToLower(owner)] {
-				selected[owner] = struct{}{}
+			key := strings.ToLower(owner)
+			if !excluded[key] {
+				if _, exists := selected[key]; !exists {
+					selected[key] = owner
+				}
 			}
 		}
 	}
 
 	out := make([]string, 0, len(selected))
-	for u := range selected {
+	for _, u := range selected {
 		out = append(out, u)
 	}
 	sort.Strings(out)

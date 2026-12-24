@@ -202,7 +202,8 @@ func (m *Monitor) Run(ctx context.Context, interval time.Duration, onNewer func(
 	if interval <= 0 {
 		return
 	}
-	announced := ""
+	var announced Version
+	announcedSet := false
 	check := func() {
 		st, err := m.checker.Check(ctx, m.current)
 		if ctx.Err() != nil {
@@ -221,8 +222,9 @@ func (m *Monitor) Run(ctx context.Context, interval time.Duration, onNewer func(
 			}
 			return
 		}
-		if st.UpdateAvailable && st.Latest != announced {
-			announced = st.Latest
+		latest, ok := ParseVersion(st.Latest)
+		if st.UpdateAvailable && ok && (!announcedSet || announced.Less(latest)) {
+			announced, announcedSet = latest, true
 			if onNewer != nil {
 				onNewer(st)
 			}

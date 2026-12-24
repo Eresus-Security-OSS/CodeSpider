@@ -33,13 +33,19 @@ func registerOperationsAPI(mux *http.ServeMux, adminToken string, deps apiDeps) 
 			return
 		}
 		offset, _ := strconv.Atoi(r.URL.Query().Get("offset"))
+		if offset < 0 {
+			offset = 0
+		}
 		limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
-		if limit <= 0 {
+		if limit <= 0 || limit > 100 {
 			limit = 25
 		}
 		status := strings.TrimSpace(r.URL.Query().Get("status"))
 		repo := strings.TrimSpace(r.URL.Query().Get("repo"))
 		items, total := deps.store.ListRuns(offset, limit, status, repo)
+		if items == nil {
+			items = []store.RunRecord{}
+		}
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(map[string]any{
 			"total":  total,

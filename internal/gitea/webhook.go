@@ -46,6 +46,8 @@ type ReviewTrigger struct {
 	DiffLineCount      int
 }
 
+const maxWebhookBody = 10 << 20
+
 var (
 	ErrReviewQueueFull    = errors.New("worker queue is full")
 	ErrReviewQueueStorage = errors.New("review queue storage unavailable")
@@ -88,13 +90,18 @@ func (h *WebhookHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	body, err := io.ReadAll(io.LimitReader(r.Body, 10<<20))
+	body, err := io.ReadAll(io.LimitReader(r.Body, maxWebhookBody+1))
 	if err != nil {
 		http.Error(w, "failed to read body", http.StatusBadRequest)
 		return
 	}
 
 	eventType := r.Header.Get("X-Gitea-Event")
+	if len(body) > maxWebhookBody {
+		h.recordEvent(eventType, "rejected")
+		http.Error(w, "payload too large", http.StatusRequestEntityTooLarge)
+		return
+	}
 	if h.RequireSecret && h.Secret == "" {
 		h.recordEvent(eventType, "rejected")
 		http.Error(w, "webhook secret not configured", http.StatusUnauthorized)

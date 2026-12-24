@@ -97,20 +97,23 @@ func (s *Store) SetPaused(prKey string, paused bool) (changed bool, err error) {
 	if s.state.PausedPRs[prKey] == paused {
 		return false, nil
 	}
-	if paused {
-		if len(s.state.PausedPRs) >= maxPausedPRs {
-			return false, fmt.Errorf("too many paused PRs (limit %d)", maxPausedPRs)
-		}
-		if s.state.PausedPRs == nil {
-			s.state.PausedPRs = make(map[string]bool)
-		}
-		s.state.PausedPRs[prKey] = true
-	} else {
-		delete(s.state.PausedPRs, prKey)
+	if paused && len(s.state.PausedPRs) >= maxPausedPRs {
+		return false, fmt.Errorf("too many paused PRs (limit %d)", maxPausedPRs)
 	}
-	if err := s.saveLocked(); err != nil {
+	next := s.state
+	next.PausedPRs = make(map[string]bool, len(s.state.PausedPRs)+1)
+	for key, value := range s.state.PausedPRs {
+		next.PausedPRs[key] = value
+	}
+	if paused {
+		next.PausedPRs[prKey] = true
+	} else {
+		delete(next.PausedPRs, prKey)
+	}
+	if err := s.saveStateLocked(next); err != nil {
 		return false, err
 	}
+	s.state = next
 	return true, nil
 }
 
@@ -142,20 +145,31 @@ func (s *Store) ReviewedPRCount() int {
 func (s *Store) RecordRun(rec RunRecord) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if rec.Status == "success" && rec.Kind == "pr_review" && rec.HeadSHA != "" {
-		s.state.ReviewedSHAs[rec.PRKey] = rec.HeadSHA
-	}
-	const maxRecentRuns = 100
-	if len(s.state.RecentRuns) < maxRecentRuns {
-		s.state.RecentRuns = append(s.state.RecentRuns, rec)
+
+	next := s.state
+	next.RecentRuns = make([]RunRecord, 0, 100)
+	if len(s.state.RecentRuns) >= cap(next.RecentRuns) {
+		next.RecentRuns = append(next.RecentRuns, s.state.RecentRuns[len(s.state.RecentRuns)-99:]...)
 	} else {
-		keep := s.state.RecentRuns[len(s.state.RecentRuns)-(maxRecentRuns-1):]
-		copy(s.state.RecentRuns, keep)
-		clear(s.state.RecentRuns[maxRecentRuns:])
-		s.state.RecentRuns = s.state.RecentRuns[:maxRecentRuns]
-		s.state.RecentRuns[maxRecentRuns-1] = rec
+		next.RecentRuns = append(next.RecentRuns, s.state.RecentRuns...)
 	}
-	return s.saveLocked()
+	next.RecentRuns = append(next.RecentRuns, rec)
+	if len(next.RecentRuns) > 100 {
+		next.RecentRuns = next.RecentRuns[1:]
+	}
+
+	if rec.Status == "success" && rec.Kind == "pr_review" && rec.HeadSHA != "" {
+		next.ReviewedSHAs = make(map[string]string, len(s.state.ReviewedSHAs)+1)
+		for key, sha := range s.state.ReviewedSHAs {
+			next.ReviewedSHAs[key] = sha
+		}
+		next.ReviewedSHAs[rec.PRKey] = rec.HeadSHA
+	}
+	if err := s.saveStateLocked(next); err != nil {
+		return err
+	}
+	s.state = next
+	return nil
 }
 
 // RecentRuns returns a copy of the most recent run records.
@@ -203,14 +217,28 @@ func (s *Store) ListRuns(offset, limit int, statusFilter, repoFilter string) ([]
 	return filtered[offset:end], total
 }
 
-func (s *Store) saveLocked() error {
-	raw, err := json.MarshalIndent(s.state, "", "  ")
+func (s *Store) saveStateLocked(state persistedState) error {
+	raw, err := json.MarshalIndent(state, "", "  ")
 	if err != nil {
 		return err
 	}
-	tmp := s.path + ".tmp"
-	if err := os.WriteFile(tmp, raw, 0o600); err != nil {
+	tmp, err := os.CreateTemp(filepath.Dir(s.path), ".state-*.tmp")
+	if err != nil {
 		return err
 	}
-	return os.Rename(tmp, s.path)
+	tmpPath := tmp.Name()
+	defer os.Remove(tmpPath)
+
+	if err := tmp.Chmod(0o600); err != nil {
+		tmp.Close()
+		return err
+	}
+	if _, err := tmp.Write(raw); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	return os.Rename(tmpPath, s.path)
 }

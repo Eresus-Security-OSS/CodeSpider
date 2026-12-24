@@ -168,3 +168,57 @@ func TestMonitorKeepsFoundUpdateAcrossTransientFailure(t *testing.T) {
 		t.Fatalf("a failed re-check must keep the known update and record the error, got %+v", st)
 	}
 }
+
+func TestMonitorAnnouncesOnlyIncreasingVersions(t *testing.T) {
+	responses := []string{
+		`[{"name":"v1.1.0"}]`,
+		`[{"name":"v1.2.0"}]`,
+		`[{"name":"v1.1.0"}]`,
+		`[{"name":"v1.2.0"}]`,
+		`[{"name":"v1.3.0"}]`,
+	}
+	var calls atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		i := int(calls.Add(1)) - 1
+		if i >= len(responses) {
+			i = len(responses) - 1
+		}
+		_, _ = w.Write([]byte(responses[i]))
+	}))
+	defer srv.Close()
+	m := NewMonitor(&Checker{APIBase: srv.URL, Repo: "acme/app", HTTP: srv.Client()}, "v1.0.0")
+
+	announced := make(chan string, len(responses))
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		m.Run(ctx, 5*time.Millisecond, func(st Status) { announced <- st.Latest }, nil)
+		close(done)
+	}()
+	deadline := time.After(2 * time.Second)
+	for calls.Load() < int32(len(responses)) || m.Status().Latest != "v1.3.0" {
+		select {
+		case <-deadline:
+			cancel()
+			<-done
+			t.Fatalf("monitor completed %d of %d checks with status %+v", calls.Load(), len(responses), m.Status())
+		case <-time.After(time.Millisecond):
+		}
+	}
+	cancel()
+	<-done
+
+	var got []string
+	for len(announced) > 0 {
+		got = append(got, <-announced)
+	}
+	want := []string{"v1.1.0", "v1.2.0", "v1.3.0"}
+	if len(got) != len(want) {
+		t.Fatalf("announced %v, want %v", got, want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("announced %v, want %v", got, want)
+		}
+	}
+}

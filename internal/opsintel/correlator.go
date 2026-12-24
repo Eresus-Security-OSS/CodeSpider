@@ -74,7 +74,7 @@ func (c *Correlator) Correlate(repoSlug string, changedPaths []string) (annotati
 		prefix := filepath.ToSlash(strings.TrimSpace(sig.PathPrefix))
 		for _, cp := range changedPaths {
 			slash := filepath.ToSlash(cp)
-			if prefix == "" || strings.HasPrefix(slash, prefix) {
+			if pathMatchesPrefix(slash, prefix) {
 				annotations = append(annotations, RiskAnnotation{
 					Path:    slash,
 					Source:  sig.Source,
@@ -93,4 +93,16 @@ func (c *Correlator) Correlate(repoSlug string, changedPaths []string) (annotati
 		fmt.Fprintf(&b, "- [%s] `%s`: %s\n", a.Source, a.Path, a.Summary)
 	}
 	return annotations, b.String()
+}
+
+func pathMatchesPrefix(path, prefix string) bool {
+	if prefix == "" || path == prefix {
+		return true
+	}
+	if strings.HasSuffix(prefix, "/") {
+		return strings.HasPrefix(path, prefix)
+	}
+	return len(path) > len(prefix) &&
+		strings.HasPrefix(path, prefix) &&
+		path[len(prefix)] == '/'
 }
