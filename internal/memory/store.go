@@ -346,7 +346,8 @@ func matchesAnyPrefix(prefix string, paths []string) bool {
 		return len(paths) > 0
 	}
 	for _, cp := range paths {
-		if strings.HasPrefix(filepath.ToSlash(cp), p) {
+		candidate := filepath.ToSlash(cp)
+		if candidate == p || strings.HasPrefix(candidate, strings.TrimSuffix(p, "/")+"/") {
 			return true
 		}
 	}

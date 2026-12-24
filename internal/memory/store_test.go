@@ -9,6 +9,51 @@ import (
 	"github.com/Eresus-Security-OSS/CodeSpider/internal/evidence"
 )
 
+func TestRelevantContextIncidentPathPrefixBoundaries(t *testing.T) {
+	st, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for _, incident := range []IncidentRecord{
+		{ID: "db", Repo: "acme/api", PathPrefix: "pkg/db", Summary: "database incident"},
+		{ID: "empty", Repo: "acme/api", PathPrefix: "", Summary: "empty prefix incident"},
+	} {
+		if err := st.RecordIncident(true, incident); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	tests := []struct {
+		name       string
+		changed    string
+		wantDB     bool
+		wantEmpty  bool
+	}{
+		{name: "sibling prefix is unrelated", changed: "pkg/dbbackup/file.go", wantEmpty: true},
+		{name: "descendant matches", changed: "pkg/db/query.go", wantDB: true, wantEmpty: true},
+		{name: "exact path matches", changed: "pkg/db", wantDB: true, wantEmpty: true},
+		{name: "empty changed paths do not match empty prefix", wantDB: false, wantEmpty: false},
+		{name: "empty prefix matches non-empty changed paths", changed: "pkg/other.go", wantEmpty: true},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var paths []string
+			if tt.changed != "" {
+				paths = []string{tt.changed}
+			}
+			ctx := st.RelevantContext("acme/api", paths)
+			if got := strings.Contains(ctx, "[db @"); got != tt.wantDB {
+				t.Errorf("db incident included = %v, want %v; context:\n%s", got, tt.wantDB, ctx)
+			}
+			if got := strings.Contains(ctx, "[empty @"); got != tt.wantEmpty {
+				t.Errorf("empty-prefix incident included = %v, want %v; context:\n%s", got, tt.wantEmpty, ctx)
+			}
+		})
+	}
+}
+
 func TestMemoryAuthorizationFilteringIncidentsAndSimulation(t *testing.T) {
 	st, err := Open(t.TempDir())
 	if err != nil {
