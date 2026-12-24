@@ -8,6 +8,10 @@ Config file resolution order:
 3. `./codespider.yaml` or `./codespider.yml` in the current working directory
 
 String values support optional `${ENV_VAR}` expansion (for example, `api_key: "${LLM_API_KEY}"`).
+Daemon YAML configuration files are limited to 1 MiB (1,048,576 bytes). Files
+larger than this are rejected before YAML parsing; files at the limit are accepted.
+This conservative bound keeps configuration loading bounded without changing the
+supported YAML keys or defaults.
 
 Select the forge with `forge.provider`. Existing configurations that omit this
 key continue to use Gitea. GitHub configurations need either a static
