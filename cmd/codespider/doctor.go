@@ -24,6 +24,7 @@ func runDoctorCLI(args []string, out, stderr io.Writer) int {
 	repo := fs.String("repo", "", "Repository to check (owner/repo); defaults to the sole configured repository")
 	configOnly := fs.Bool("config-only", false, "Validate local configuration without network requests")
 	modelOnly := fs.Bool("model-only", false, "Check only the configured model endpoint")
+	forgeOnly := fs.Bool("forge-only", false, "Check only the configured forge repository")
 	jsonMode := fs.Bool("json", false, "Print a stable JSON diagnostic report")
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
@@ -31,8 +32,8 @@ func runDoctorCLI(args []string, out, stderr io.Writer) int {
 		}
 		return 2
 	}
-	if fs.NArg() != 0 || (*configOnly && (*repo != "" || *modelOnly)) || (*modelOnly && *repo != "") {
-		fmt.Fprintln(stderr, "doctor: use -f and either -repo owner/repo, -config-only, or -model-only; no positional arguments")
+	if fs.NArg() != 0 || (*configOnly && (*repo != "" || *modelOnly || *forgeOnly)) || (*modelOnly && (*repo != "" || *forgeOnly)) {
+		fmt.Fprintln(stderr, "doctor: choose one diagnostic mode; -forge-only may be combined with -repo, but -model-only may not")
 		return 2
 	}
 	cfg, err := config.LoadFromFile(config.ResolvePath(*configPath))
@@ -45,7 +46,7 @@ func runDoctorCLI(args []string, out, stderr io.Writer) int {
 		return 1
 	}
 	forgeURL, modelURL := forgeAPIURL(cfg), cfg.LLMBaseURL
-	if (!*modelOnly && !doctorValidURL(forgeURL)) || !doctorValidURL(modelURL) {
+	if (!*modelOnly && !doctorValidURL(forgeURL)) || (!*forgeOnly && !doctorValidURL(modelURL)) {
 		fmt.Fprintln(stderr, "FAIL config: checked service URL must be HTTP(S) without embedded credentials, query strings, or fragments")
 		return 1
 	}
@@ -58,7 +59,7 @@ func runDoctorCLI(args []string, out, stderr io.Writer) int {
 		}
 	}
 	if *jsonMode {
-		return runDoctorJSON(cfg, *configOnly, *repo, out, stderr, tokenSource)
+		return runDoctorJSON(cfg, *configOnly, *modelOnly, *forgeOnly, *repo, out, stderr, tokenSource)
 	}
 	fmt.Fprintln(out, "OK config: YAML and local credentials loaded")
 	if *configOnly {
@@ -67,7 +68,7 @@ func runDoctorCLI(args []string, out, stderr io.Writer) int {
 	if *modelOnly {
 		client := doctorHTTPClient()
 		if err := doctorModel(client, cfg, out); err != nil {
-			fmt.Fprintf(stderr, "FAIL model: %v\\n", err)
+			fmt.Fprintf(stderr, "FAIL model: %v\n", err)
 			return 1
 		}
 		return 0
@@ -86,9 +87,12 @@ func runDoctorCLI(args []string, out, stderr io.Writer) int {
 		return 2
 	}
 
-		client := doctorHTTPClient()
+	client := doctorHTTPClient()
 	forgeErr := doctorForge(client, tokenSource, cfg.ForgeProvider, forgeURL, owner, name, out)
-	modelErr := doctorModel(client, cfg, out)
+	var modelErr error
+	if !*forgeOnly {
+		modelErr = doctorModel(client, cfg, out)
+	}
 	if forgeErr != nil {
 		fmt.Fprintf(stderr, "FAIL forge: %v\n", forgeErr)
 	}
@@ -113,7 +117,7 @@ type doctorReport struct {
 	Checks []doctorCheck `json:"checks"`
 }
 
-func runDoctorJSON(cfg config.Config, configOnly bool, repo string, out, stderr io.Writer, tokenSource func(context.Context) (string, error)) int {
+func runDoctorJSON(cfg config.Config, configOnly, modelOnly, forgeOnly bool, repo string, out, stderr io.Writer, tokenSource func(context.Context) (string, error)) int {
 	report := doctorReport{Status: "ok"}
 	add := func(name, status, message string) {
 		report.Checks = append(report.Checks, doctorCheck{Name: name, Status: status, Message: message})
@@ -123,7 +127,15 @@ func runDoctorJSON(cfg config.Config, configOnly bool, repo string, out, stderr 
 	}
 	add("config", "ok", "YAML and local credentials loaded")
 	code := 0
-	if !configOnly {
+	if modelOnly {
+		var modelOutput bytes.Buffer
+		if err := doctorModel(doctorHTTPClient(), cfg, &modelOutput); err != nil {
+			add("model", "failed", err.Error())
+			code = 1
+		} else {
+			add("model", "ok", strings.TrimSpace(modelOutput.String()))
+		}
+	} else if !configOnly {
 		if repo == "" {
 			if repos := forgeRepos(cfg); len(repos) == 1 {
 				repo = repos[0]
@@ -141,20 +153,27 @@ func runDoctorJSON(cfg config.Config, configOnly bool, repo string, out, stderr 
 				client := &http.Client{Timeout: 5 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 				var forgeOutput, modelOutput bytes.Buffer
 				forgeErr := doctorForge(client, tokenSource, cfg.ForgeProvider, forgeAPIURL(cfg), owner, name, &forgeOutput)
-				modelErr := doctorModel(client, cfg, &modelOutput)
+				var modelErr error
+				if !forgeOnly {
+					modelErr = doctorModel(client, cfg, &modelOutput)
+				}
 				if forgeErr != nil {
 					add("forge", "failed", forgeErr.Error())
 					code = 1
 				} else {
 					add("forge", "ok", strings.TrimSpace(forgeOutput.String()))
 				}
-				if modelErr != nil {
-					add("model", "failed", modelErr.Error())
-					code = 1
-				} else {
-					add("model", "ok", strings.TrimSpace(modelOutput.String()))
+				if !forgeOnly {
+					if modelErr != nil {
+						add("model", "failed", modelErr.Error())
+						code = 1
+					} else {
+						add("model", "ok", strings.TrimSpace(modelOutput.String()))
+					}
 				}
-				add("writes", "not_checked", "webhook delivery and permission to post reviews are not tested; no writes performed")
+				if !forgeOnly {
+					add("writes", "not_checked", "webhook delivery and permission to post reviews are not tested; no writes performed")
+				}
 			}
 		}
 	}

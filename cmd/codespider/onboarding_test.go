@@ -80,6 +80,32 @@ func TestDoctorModelOnlyDoesNotNeedForgeSelection(t *testing.T) {
 	}
 }
 
+func TestDoctorForgeOnlySkipsModelAndModelURL(t *testing.T) {
+	modelCalls := 0
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /api/v1/repos/team/invoices", func(w http.ResponseWriter, _ *http.Request) {
+		fmt.Fprint(w, `{"full_name":"team/invoices","permissions":{"push":true}}`)
+	})
+	mux.HandleFunc("GET /v1/models", func(w http.ResponseWriter, _ *http.Request) {
+		modelCalls++
+	})
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+	cfg := filepath.Join(t.TempDir(), "codespider.yaml")
+	data := fmt.Sprintf("gitea:\n  base_url: %s\n  token: unused\n  repos: [team/invoices]\nllm:\n  base_url: invalid://model-url\n  model: reviewer\n", srv.URL)
+	if err := os.WriteFile(cfg, []byte(data), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var out, stderr bytes.Buffer
+	if code := runDoctorCLI([]string{"-f", cfg, "-forge-only", "-json"}, &out, &stderr); code != 0 || modelCalls != 0 {
+		t.Fatalf("exit=%d model calls=%d out=%s err=%s", code, modelCalls, out.String(), stderr.String())
+	}
+	var report doctorReport
+	if err := json.Unmarshal(out.Bytes(), &report); err != nil || len(report.Checks) != 2 || report.Checks[1].Name != "forge" {
+		t.Fatalf("unexpected report %s (%v)", out.String(), err)
+	}
+}
+
 func TestDoctorJSONConfigOnlyReport(t *testing.T) {
 	cfg := filepath.Join(t.TempDir(), "codespider.yaml")
 	data := "gitea:\\n  base_url: http://127.0.0.1:3000\\n  token: fixture-secret\\n  repos: [team/invoices]\\nllm:\\n  base_url: http://127.0.0.1:4000/v1\\n  api_key: fixture-key\\n  model: reviewer\\n"
