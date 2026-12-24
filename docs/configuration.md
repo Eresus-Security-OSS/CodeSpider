@@ -63,8 +63,8 @@ are also used for HTTPS git operations.
 | `daemon.workers` | `2` | No | Number of concurrent PR review workers |
 | `daemon.queue_size` | `128` | No | Maximum jobs waiting for workers (1 to 10000). Restart the daemon to apply changes. |
 | `daemon.repo_concurrency` | `1` under contention | No | Preferred concurrent workers per repository when other repositories are waiting. Idle workers can still be used. |
-| `daemon.daily_review_tokens` | `0` (off) | No | Daily automatic review token budget per repository, reset at midnight UTC. |
-| `daemon.daily_review_seconds` | `0` (off) | No | Daily automatic review wall-time budget per repository, reset at midnight UTC. |
+| `daemon.daily_review_tokens` | `0` (off) | No | Daily automatic review token budget per repository, reset at midnight UTC. All tokens from a review are charged to the UTC day when it finishes. |
+| `daemon.daily_review_seconds` | `0` (off) | No | Daily automatic review wall-time budget per repository, reset at midnight UTC. A review spanning midnight charges only the portion of elapsed time after midnight to its completion day. |
 | `alert.ops_interval_seconds` | `0` (off) | No | Operations alert check interval. Requires `alert.webhook_url`. |
 | `alert.ops_queue_age_seconds` | `0` (off) | No | Alert threshold for sustained queue age. |
 | `alert.ops_upstream_streak` | `0` (off) | No | Consecutive upstream failures that trigger an alert. |
@@ -127,7 +127,13 @@ repositories with eligible work rather than draining one repository first.
 
 Daily budgets apply to automatic reviews, not manual commands. They stop
 new work after recorded usage reaches a limit; a job already running can
-exceed the limit. Blocked jobs wait until midnight UTC. Inspect per-repository
+exceed the limit. Token usage has no per-token timestamps, so every token
+reported by a review is attributed to the UTC day the review completes. Wall
+time is charged only for the part of the review duration overlapping that
+completion day, never more than the review's actual elapsed duration. A day
+change clears stale usage in memory; the new day is persisted with the next
+completed review that accounts usage. Eligibility checks and `/status` do not
+write budget state. Blocked jobs wait until midnight UTC. Inspect per-repository
 usage in `/status` under `review_budget.repositories`. Operations
 alerts use the configured webhook; monitor the public health endpoints
 separately for process or host outages.
