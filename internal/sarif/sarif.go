@@ -25,12 +25,19 @@ type tool struct {
 }
 
 type driver struct {
-	Name           string `json:"name"`
-	InformationURI string `json:"informationUri"`
+	Name           string             `json:"name"`
+	InformationURI string             `json:"informationUri"`
+	Rules          []reportingDescriptor `json:"rules,omitempty"`
+}
+
+type reportingDescriptor struct {
+	ID               string  `json:"id"`
+	ShortDescription message `json:"shortDescription"`
 }
 
 type result struct {
 	RuleID              string            `json:"ruleId"`
+	RuleIndex           int               `json:"ruleIndex"`
 	Level               string            `json:"level"`
 	Message             message           `json:"message"`
 	Locations           []location        `json:"locations,omitempty"`
@@ -63,6 +70,17 @@ type region struct {
 // Marshal serializes findings and secret scan alerts as SARIF 2.1.0 JSON.
 func Marshal(findings []evidence.Finding, secrets []security.Finding) ([]byte, error) {
 	results := make([]result, 0, len(findings)+len(secrets))
+	ruleIndexes := make(map[string]int, len(findings)+len(secrets))
+	ruleIDs := make([]string, 0, len(findings)+len(secrets))
+	addRule := func(id string) int {
+		if index, ok := ruleIndexes[id]; ok {
+			return index
+		}
+		index := len(ruleIDs)
+		ruleIndexes[id] = index
+		ruleIDs = append(ruleIDs, id)
+		return index
+	}
 
 	for _, f := range findings {
 		ruleID := f.RuleID
@@ -78,6 +96,7 @@ func Marshal(findings []evidence.Finding, secrets []security.Finding) ([]byte, e
 		}
 		res := result{
 			RuleID:     ruleID,
+			RuleIndex:  addRule(ruleID),
 			Level:      sarifLevel(f.Severity),
 			Message:    message{Text: f.Body},
 			Properties: map[string]any{
@@ -111,8 +130,9 @@ func Marshal(findings []evidence.Finding, secrets []security.Finding) ([]byte, e
 			line = 1
 		}
 		res := result{
-			RuleID:  "CS-SECRET-001",
-			Level:   "error",
+			RuleID:    "CS-SECRET-001",
+			RuleIndex: addRule("CS-SECRET-001"),
+			Level:     "error",
 			Message: message{Text: s.Kind + " (" + s.MaskedPreview + ") detected in commit history"},
 			Properties: map[string]any{
 				"evidenceState": evidence.StateStaticallySupported,
@@ -139,12 +159,24 @@ func Marshal(findings []evidence.Finding, secrets []security.Finding) ([]byte, e
 				Driver: driver{
 					Name:           "CodeSpider",
 					InformationURI: "https://github.com/Eresus-Security-OSS/CodeSpider",
+					Rules:          reportingDescriptors(ruleIDs),
 				},
 			},
 			Results: results,
 		}},
 	}
 	return json.MarshalIndent(doc, "", "  ")
+}
+
+func reportingDescriptors(ruleIDs []string) []reportingDescriptor {
+	rules := make([]reportingDescriptor, 0, len(ruleIDs))
+	for _, id := range ruleIDs {
+		rules = append(rules, reportingDescriptor{
+			ID:               id,
+			ShortDescription: message{Text: id},
+		})
+	}
+	return rules
 }
 
 func artifactURI(path string) string {

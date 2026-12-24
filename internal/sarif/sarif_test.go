@@ -90,6 +90,52 @@ func TestMarshalSARIFLocationURIsAndRanges(t *testing.T) {
 	}
 }
 
+func TestMarshalSARIFReportingDescriptors(t *testing.T) {
+	raw, err := Marshal([]evidence.Finding{
+		{RuleID: "CS-B", Body: "first"},
+		{RuleID: "CS-A", Body: "second"},
+		{RuleID: "CS-B", Body: "third"},
+	}, []security.Finding{{Kind: "key"}})
+	if err != nil {
+		t.Fatalf("Marshal failed: %v", err)
+	}
+	var doc struct {
+		Runs []struct {
+			Tool struct {
+				Driver struct {
+					Rules []struct {
+						ID string `json:"id"`
+						ShortDescription struct {
+							Text string `json:"text"`
+						} `json:"shortDescription"`
+					} `json:"rules"`
+				} `json:"driver"`
+			} `json:"tool"`
+			Results []struct {
+				RuleID string `json:"ruleId"`
+				RuleIndex int `json:"ruleIndex"`
+			} `json:"results"`
+		} `json:"runs"`
+	}
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		t.Fatal(err)
+	}
+	rules := doc.Runs[0].Tool.Driver.Rules
+	if len(rules) != 3 || rules[0].ID != "CS-B" || rules[1].ID != "CS-A" || rules[2].ID != "CS-SECRET-001" {
+		t.Fatalf("rules = %+v", rules)
+	}
+	for i, result := range doc.Runs[0].Results {
+		if result.RuleIndex < 0 || result.RuleIndex >= len(rules) || rules[result.RuleIndex].ID != result.RuleID {
+			t.Errorf("result %d has invalid rule reference: %+v", i, result)
+		}
+	}
+	for _, rule := range rules {
+		if rule.ShortDescription.Text == "" {
+			t.Errorf("rule %q has empty description", rule.ID)
+		}
+	}
+}
+
 func TestMarshalSARIF(t *testing.T) {
 	raw, err := Marshal([]evidence.Finding{{
 		RuleID:      "CS-SEC-001",
