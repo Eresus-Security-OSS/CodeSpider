@@ -13,6 +13,21 @@ import (
 	"github.com/Eresus-Security-OSS/CodeSpider/internal/repoconfig"
 )
 
+func TestCountDiffLinesCountsHeaderLikeHunkContent(t *testing.T) {
+	diff := "diff --git a/file.txt b/file.txt\n" +
+		"index 111..222 100644\n" +
+		"--- a/file.txt\n" +
+		"+++ b/file.txt\n" +
+		"@@ -1,3 +1,3 @@\n" +
+		" context\n" +
+		"--removed header-like content\n" +
+		"++added header-like content\n"
+
+	if got := countDiffLines(diff); got != 2 {
+		t.Fatalf("countDiffLines() = %d, want 2", got)
+	}
+}
+
 func TestRunPostReviewAutomationsConcurrentConfigReload(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")

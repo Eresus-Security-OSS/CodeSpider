@@ -172,11 +172,8 @@ func computePRLabels(diff string, hasCritical bool, secrets []security.Finding) 
 
 func countDiffLines(diff string) int {
 	n := 0
-	for _, line := range strings.Split(diff, "\n") {
-		if (strings.HasPrefix(line, "+") && !strings.HasPrefix(line, "+++")) ||
-			(strings.HasPrefix(line, "-") && !strings.HasPrefix(line, "---")) {
-			n++
-		}
+	for _, stat := range repoconfig.DiffFileStats(diff) {
+		n += stat.Added + stat.Removed
 	}
 	return n
 }
