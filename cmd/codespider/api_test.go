@@ -5,10 +5,30 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/Eresus-Security-OSS/CodeSpider/internal/store"
 )
+
+func TestHandleDryRunRejectsOversizedRequests(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		body string
+	}{
+		{name: "benign JSON with trailing whitespace", body: `{"repo":"owner/repo","pr_number":1}` + strings.Repeat(" ", (1<<20))},
+		{name: "invalid JSON", body: `{"repo":` + strings.Repeat(" ", 1<<20)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodPost, "/api/dry-run", strings.NewReader(tc.body))
+			rec := httptest.NewRecorder()
+			handleDryRun(rec, req, nil)
+			if rec.Code != http.StatusRequestEntityTooLarge {
+				t.Fatalf("status=%d want=%d body=%q", rec.Code, http.StatusRequestEntityTooLarge, rec.Body.String())
+			}
+		})
+	}
+}
 
 func TestReviewsAPIPaginationReportsEffectiveBounds(t *testing.T) {
 	reviews, err := store.Open(t.TempDir())
