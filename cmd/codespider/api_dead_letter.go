@@ -57,8 +57,8 @@ func RegisterDeadLetterAPI(mux *http.ServeMux, adminToken string, pool *worker.P
 			w.WriteHeader(http.StatusAccepted)
 		case errors.Is(err, context.DeadlineExceeded):
 			http.Error(w, "pull request lookup timed out", http.StatusGatewayTimeout)
-		case strings.Contains(err.Error(), "no longer matches") || strings.Contains(err.Error(), "paused") || strings.Contains(err.Error(), "draft pull request"):
-			http.Error(w, err.Error(), http.StatusConflict)
+		case errors.Is(err, worker.ErrDeadLetterIneligible):
+			http.Error(w, "dead letter is not eligible for replay", http.StatusConflict)
 		case errors.Is(err, os.ErrNotExist):
 			http.Error(w, "dead letter not found", http.StatusNotFound)
 		default:

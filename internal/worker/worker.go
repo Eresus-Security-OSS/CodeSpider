@@ -437,6 +437,11 @@ func (p *Pool) Enqueue(t gitea.ReviewTrigger) error {
 }
 
 func (p *Pool) enqueue(t gitea.ReviewTrigger) (bool, error) {
+	return p.enqueueReview(queuedReview{ReviewTrigger: t})
+}
+
+func (p *Pool) enqueueReview(job queuedReview) (bool, error) {
+	t := job.ReviewTrigger
 	key, tracked := queueKey(t)
 	p.historyMu.Lock()
 	defer p.historyMu.Unlock()
@@ -460,7 +465,8 @@ func (p *Pool) enqueue(t gitea.ReviewTrigger) (bool, error) {
 	// Producers are serialized, so workers can only free channel space here.
 	now := time.Now()
 	p.waiting[now]++
-	p.enqueueScheduled(queuedReview{ReviewTrigger: t, queuedAt: now})
+	job.queuedAt = now
+	p.enqueueScheduled(job)
 	if tracked {
 		p.inFlight[key] = struct{}{}
 		p.appendReviewOutcome(t, reviewStatusQueued, reviewStageEnqueue, reviewReasonQueued)

@@ -214,6 +214,9 @@ func (p *Pool) ListDeadLetters() []DeadLetter {
 	return out
 }
 
+// ErrDeadLetterIneligible indicates that a dead letter no longer qualifies for replay.
+var ErrDeadLetterIneligible = errors.New("dead letter is not eligible for replay")
+
 // RequeueDeadLetter replays only an automatic review, and only while the live PR
 // still points at the exhausted SHA. It deliberately does not accept commands.
 func (p *Pool) RequeueDeadLetter(ctx context.Context, owner, repo string, number int64, sha string) error {
@@ -231,15 +234,16 @@ func (p *Pool) RequeueDeadLetter(ctx context.Context, owner, repo string, number
 		return err
 	}
 	if pr.State != "open" || pr.Merged || pr.Head.SHA == "" || !strings.EqualFold(pr.Head.SHA, item.HeadSHA) {
-		return errors.New("pull request head no longer matches dead letter")
+		return ErrDeadLetterIneligible
 	}
 	if p.store != nil && p.store.IsPaused(fmt.Sprintf("%s/%s#%d", owner, repo, number)) {
-		return errors.New("pull request is paused")
+		return ErrDeadLetterIneligible
 	}
-	if p.skipDrafts && gitea.IsDraftPR(pr) {
-		return errors.New("draft pull request is not eligible for automatic review")
+	if reason := p.automaticReviewSkip(pr); reason != "" {
+		return ErrDeadLetterIneligible
 	}
-	trigger := gitea.ReviewTrigger{Kind: "pr_review", Owner: item.Owner, Repo: item.Repo, PRNumber: item.PRNumber, HeadSHA: item.HeadSHA, CloneURL: pr.Base.Repo.CloneURL, BaseRef: pr.Base.Ref, HeadRef: pr.Head.Ref, HeadRemoteRef: githubPullRef(p.forge, item.PRNumber), PRTitle: pr.Title, PRBody: pr.Body}
-	_, err = p.enqueue(trigger)
+	trigger := gitea.ReviewTrigger{Kind: "pr_review", Owner: item.Owner, Repo: item.Repo, PRNumber: item.PRNumber, HeadSHA: item.HeadSHA}
+	p.populateReviewTrigger(&trigger, pr)
+	_, err = p.enqueueReview(queuedReview{ReviewTrigger: trigger, recovered: true})
 	return err
 }
