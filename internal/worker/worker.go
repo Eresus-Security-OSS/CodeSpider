@@ -647,6 +647,13 @@ func (p *Pool) releaseRepository(job queuedReview) {
 }
 
 // QueueTelemetry reports waiting age and storage failures since startup.
+func (p *Pool) recordQueueDiskError(message string, err error) {
+	p.historyMu.Lock()
+	p.queueDiskErrors++
+	p.historyMu.Unlock()
+	p.logger.Error(message, "err", err)
+}
+
 func (p *Pool) QueueTelemetry() (float64, uint64) {
 	p.historyMu.Lock()
 	defer p.historyMu.Unlock()
@@ -762,7 +769,7 @@ func (p *Pool) handleTrigger(parentCtx context.Context, workerID int, job queued
 		}
 		if attempt == 3 {
 			if err := p.rememberExhausted(t); err != nil {
-				p.logger.Error("failed to save exhausted review", "err", err)
+				p.recordQueueDiskError("failed to save exhausted review", err)
 			}
 			p.recordReviewOutcome(t, reviewStatusFailed, reviewStageReview, reviewReasonRetriesExhausted)
 			p.logger.Warn("automatic review retries exhausted", "pr", store.PRKey(t.Owner, t.Repo, t.PRNumber))

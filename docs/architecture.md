@@ -50,5 +50,5 @@ Configured Forge REST API (internal/provider)
 - `internal/metrics`: Thread-safe counters and Prometheus/JSON metric snapshots.
 - `internal/store`: Atomic JSON persistence (`data/state.json`) for reviewed SHAs and recent run history.
 - `internal/worker`: Concurrent worker pool with per-PR cancellation, periodic reconciler, and status reporting.
-  The dead-letter listing includes current ledger usage and its fixed 10,000-entry limit. Entries are not automatically expired; use explicit authenticated dismissal to reclaim a slot without deleting active work.
+  The dead-letter listing includes current ledger usage and its fixed 10,000-entry limit. Entries are not automatically expired; use explicit authenticated dismissal to reclaim a slot without deleting active work. Dead-letter persistence failures increment the same queue disk-error telemetry as spool write and removal failures.
   Operator API: `POST /api/dead-letters/dismiss` accepts an exact `{owner, repo, pr_number, head_sha}` identity and permanently removes only that exhausted review. It returns conflict while that identity remains queued or running. `POST /api/dead-letters/requeue` reports `queued: true` with HTTP 202 for new work, or `duplicate: true` with HTTP 200 when it coalesces with an existing job.

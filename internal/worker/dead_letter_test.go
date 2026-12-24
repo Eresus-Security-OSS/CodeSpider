@@ -17,6 +17,15 @@ import (
 	"github.com/Eresus-Security-OSS/CodeSpider/internal/store"
 )
 
+func TestDeadLetterPersistenceFailureIncrementsQueueTelemetry(t *testing.T) {
+	p := NewPool(Config{})
+	p.recordQueueDiskError("failed to save exhausted review", os.ErrPermission)
+	_, failures := p.QueueTelemetry()
+	if failures != 1 {
+		t.Fatalf("queue persistence failures = %d, want 1", failures)
+	}
+}
+
 func TestDeadLetterStorePersistsOnlySafeReviewIdentity(t *testing.T) {
 	dir := t.TempDir()
 	p := &Pool{}
