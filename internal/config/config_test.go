@@ -91,6 +91,40 @@ daemon:
 	}
 }
 
+func TestReconcileIntervalConfig(t *testing.T) {
+	tests := []struct {
+		name      string
+		value     string
+		want      time.Duration
+		wantError bool
+	}{
+		{name: "negative rejected", value: "-1", wantError: true},
+		{name: "zero disables", value: "0", want: 0},
+		{name: "ordinary interval", value: "120", want: 120 * time.Second},
+		{name: "maximum representable interval", value: "9223372036", want: 9223372036 * time.Second},
+		{name: "duration overflow rejected", value: "9223372037", wantError: true},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := Default()
+			err := parseYAML("daemon:\n  reconcile_interval_seconds: "+tc.value+"\n", &cfg)
+			if tc.wantError {
+				if err == nil {
+					t.Fatalf("accepted reconcile interval %s seconds", tc.value)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("parse reconcile interval %s seconds: %v", tc.value, err)
+			}
+			if cfg.ReconcileInterval != tc.want {
+				t.Fatalf("ReconcileInterval = %s, want %s", cfg.ReconcileInterval, tc.want)
+			}
+		})
+	}
+}
+
 func TestReviewOperationsConfig(t *testing.T) {
 	cfg := Default()
 	if err := parseYAML(`
