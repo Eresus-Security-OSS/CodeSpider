@@ -110,8 +110,11 @@ func TestRequeueDeadLetterPreservesForkAndRefreshesLiveHead(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if err := pool.RequeueDeadLetter(context.Background(), "acme", "api", 7, "deadbeef"); err != nil {
-		t.Fatalf("requeue failed: %v", err)
+	if queued, err := pool.RequeueDeadLetter(context.Background(), "acme", "api", 7, "deadbeef"); err != nil || !queued {
+		t.Fatalf("requeue result = (%t, %v), want queued", queued, err)
+	}
+	if queued, err := pool.RequeueDeadLetter(context.Background(), "acme", "api", 7, "deadbeef"); err != nil || queued {
+		t.Fatalf("duplicate requeue result = (%t, %v), want coalesced duplicate", queued, err)
 	}
 	job, ok := pool.dequeue(context.Background())
 	if !ok {

@@ -281,31 +281,31 @@ func (p *Pool) DismissDeadLetter(owner, repo string, number int64, sha string) e
 
 // RequeueDeadLetter replays only an automatic review, and only while the live PR
 // still points at the exhausted SHA. It deliberately does not accept commands.
-func (p *Pool) RequeueDeadLetter(ctx context.Context, owner, repo string, number int64, sha string) error {
+func (p *Pool) RequeueDeadLetter(ctx context.Context, owner, repo string, number int64, sha string) (bool, error) {
 	if p.deadLetters == nil || p.forge == nil {
-		return errors.New("dead letter replay unavailable")
+		return false, errors.New("dead letter replay unavailable")
 	}
 	p.deadLetters.mu.RLock()
 	item, found := p.deadLetters.entries[reviewQueueKey{owner: owner, repo: repo, number: number, sha: sha}]
 	p.deadLetters.mu.RUnlock()
 	if !found {
-		return os.ErrNotExist
+		return false, os.ErrNotExist
 	}
 	pr, err := p.forge.GetPullRequest(ctx, owner, repo, number)
 	if err != nil {
-		return err
+		return false, err
 	}
 	if pr.State != "open" || pr.Merged || pr.Head.SHA == "" || !strings.EqualFold(pr.Head.SHA, item.HeadSHA) {
-		return ErrDeadLetterIneligible
+		return false, ErrDeadLetterIneligible
 	}
 	if p.store != nil && p.store.IsPaused(fmt.Sprintf("%s/%s#%d", owner, repo, number)) {
-		return ErrDeadLetterIneligible
+		return false, ErrDeadLetterIneligible
 	}
 	if reason := p.automaticReviewSkip(pr); reason != "" {
-		return ErrDeadLetterIneligible
+		return false, ErrDeadLetterIneligible
 	}
 	trigger := gitea.ReviewTrigger{Kind: "pr_review", Owner: item.Owner, Repo: item.Repo, PRNumber: item.PRNumber, HeadSHA: item.HeadSHA}
 	p.populateReviewTrigger(&trigger, pr)
-	_, err = p.enqueueReview(queuedReview{ReviewTrigger: trigger, recovered: true})
-	return err
+	queued, err := p.enqueueReview(queuedReview{ReviewTrigger: trigger, recovered: true})
+	return queued, err
 }

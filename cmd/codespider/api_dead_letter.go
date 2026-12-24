@@ -85,10 +85,17 @@ func RegisterDeadLetterAPI(mux *http.ServeMux, adminToken string, pool *worker.P
 		}
 		ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
 		defer cancel()
-		err = pool.RequeueDeadLetter(ctx, req.Owner, req.Repo, req.PRNumber, req.HeadSHA)
+		queued, err := pool.RequeueDeadLetter(ctx, req.Owner, req.Repo, req.PRNumber, req.HeadSHA)
 		switch {
 		case err == nil:
-			w.WriteHeader(http.StatusAccepted)
+			w.Header().Set("Content-Type", "application/json")
+			if queued {
+				w.WriteHeader(http.StatusAccepted)
+				_ = json.NewEncoder(w).Encode(map[string]bool{"queued": true, "duplicate": false})
+			} else {
+				w.WriteHeader(http.StatusOK)
+				_ = json.NewEncoder(w).Encode(map[string]bool{"queued": false, "duplicate": true})
+			}
 		case errors.Is(err, context.DeadlineExceeded):
 			http.Error(w, "pull request lookup timed out", http.StatusGatewayTimeout)
 		case errors.Is(err, worker.ErrDeadLetterIneligible):
