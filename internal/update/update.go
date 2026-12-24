@@ -138,12 +138,15 @@ func (c *Checker) latestTag(ctx context.Context) (Version, error) {
 		return Version{}, err
 	}
 	defer resp.Body.Close()
-	body, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseBytes))
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseBytes+1))
 	if err != nil {
 		return Version{}, err
 	}
 	if resp.StatusCode != http.StatusOK {
 		return Version{}, fmt.Errorf("tag list request failed: %s", resp.Status)
+	}
+	if len(body) > maxResponseBytes {
+		return Version{}, fmt.Errorf("tag list response exceeds %d bytes", maxResponseBytes)
 	}
 	var tags []struct {
 		Name string `json:"name"`
