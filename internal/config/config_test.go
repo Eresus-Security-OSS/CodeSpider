@@ -326,6 +326,36 @@ func TestResolvePathPrecedence(t *testing.T) {
 	}
 }
 
+func TestStrictConfigUnknownKeyDiagnostics(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "unknown.yaml")
+	content := "gitea:\n  base_url: https://gitea.example.com\n  token: token\n  webhook_secert: do-not-print-this-secret\n"
+	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := LoadFromFile(path); err != nil {
+		t.Fatalf("default loader changed compatibility: %v", err)
+	}
+	_, err := LoadStrictFromFile(path)
+	if err == nil || !strings.Contains(err.Error(), "line 4 (gitea.webhook_secert)") {
+		t.Fatalf("strict loader missing field location: %v", err)
+	}
+	if strings.Contains(err.Error(), "do-not-print-this-secret") {
+		t.Fatalf("strict error exposed config value: %v", err)
+	}
+}
+
+func TestStrictConfigUnknownSection(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "unknown-section.yaml")
+	content := "gitea:\n  base_url: https://gitea.example.com\n  token: token\nobservability:\n  endpoint: https://telemetry.example.com\n"
+	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_, err := LoadStrictFromFile(path)
+	if err == nil || !strings.Contains(err.Error(), "line 4 (observability): unknown configuration section") {
+		t.Fatalf("strict loader did not identify unknown section: %v", err)
+	}
+}
+
 func TestLoadStrictFromFileValidConfig(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "strict.yaml")
 	content := "gitea:\n  base_url: https://gitea.example.com\n  token: ${TEST_STRICT_TOKEN}\n"

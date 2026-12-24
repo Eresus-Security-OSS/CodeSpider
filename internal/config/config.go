@@ -332,6 +332,9 @@ func parseYAMLMode(content string, cfg *Config, strict bool) error {
 
 		// Top-level section header (indent == 0, empty value)
 		if indent == 0 && val == "" {
+			if strict && !knownConfigSection(key) {
+				return fmt.Errorf("line %d (%s): unknown configuration section", lineNo+1, key)
+			}
 			section = key
 			continue
 		}
@@ -342,6 +345,9 @@ func parseYAMLMode(content string, cfg *Config, strict bool) error {
 		fullKey := key
 		if section != "" {
 			fullKey = section + "." + key
+		}
+		if strict && !knownConfigField(fullKey) {
+			return fmt.Errorf("line %d (%s): unknown configuration key", lineNo+1, fullKey)
 		}
 
 		if val == "" {
@@ -382,6 +388,32 @@ func parseYAMLMode(content string, cfg *Config, strict bool) error {
 		}
 	}
 	return nil
+}
+
+func knownConfigSection(section string) bool {
+	switch section {
+	case "server", "forge", "gitea", "github", "llm", "agent", "sandbox", "ops", "alert", "daemon":
+		return true
+	default:
+		return false
+	}
+}
+
+func knownConfigField(key string) bool {
+	switch key {
+	case "forge.provider", "forge.repos", "forge.skip_draft_prs", "forge.ignore_bot_prs", "forge.sticky_summary", "forge.require_collaborator_for_fix",
+		"server.listen_addr", "listen_addr", "server.admin_token", "admin_token",
+		"gitea.base_url", "gitea.token", "gitea.webhook_secret", "gitea.bot_username", "gitea.repos", "gitea.allow_unsigned_webhooks", "gitea.allow_same_owner_cross_repo", "gitea.cross_repo_allowlist", "gitea.skip_draft_prs", "gitea.ignore_bot_prs", "gitea.sticky_summary", "gitea.require_collaborator_for_fix",
+		"github.api_url", "github.base_url", "github.token", "github.app_id", "github.installation_id", "github.app_private_key_path", "github.webhook_secret", "github.bot_username", "github.repos",
+		"llm.base_url", "llm.api_key", "llm.model", "llm.fast_model", "llm.timeout_seconds", "llm.max_retries", "llm.reasoning_effort",
+		"agent.job_timeout_seconds", "agent.max_steps", "agent.max_tokens_per_run", "agent.skills_dir", "agent.default_skills", "agent.enable_write", "agent.adversarial_security", "agent.enable_proof_of_bug",
+		"sandbox.mode", "sandbox.runtime", "sandbox.image", "sandbox.require_image_digest",
+		"ops.telemetry_file", "ops.allow_llm_telemetry_sharing", "alert.webhook_url", "alert.ops_interval_seconds", "alert.ops_queue_age_seconds", "alert.ops_upstream_streak",
+		"daemon.data_dir", "daemon.workers", "workers", "daemon.repo_concurrency", "daemon.daily_review_tokens", "daemon.daily_review_seconds", "daemon.queue_size", "daemon.reconcile_interval_seconds", "daemon.update_check_hours", "daemon.log_level", "log_level":
+		return true
+	default:
+		return false
+	}
 }
 
 func applyField(fullKey, rawVal string, cfg *Config) error {
