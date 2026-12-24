@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"strconv"
 	"strings"
 	"time"
 )
@@ -213,7 +212,7 @@ func (c *Client) doOnce(ctx context.Context, raw []byte) (ChatResponse, time.Dur
 	}
 	if resp.StatusCode >= 300 {
 		retryable := isRetryableStatus(resp.StatusCode)
-		retryAfter := parseRetryAfter(resp.Header.Get("Retry-After"))
+		retryAfter := parseRetryAfter(resp.Header.Get("Retry-After"), time.Now())
 		msg := c.redactString(strings.TrimSpace(string(body)))
 		return ChatResponse{}, retryAfter, retryable, fmt.Errorf("llm %s: %s", resp.Status, msg)
 	}
@@ -252,19 +251,41 @@ func isRetryableStatus(code int) bool {
 	}
 }
 
-func parseRetryAfter(val string) time.Duration {
+func parseRetryAfter(val string, now time.Time) time.Duration {
 	val = strings.TrimSpace(val)
 	if val == "" {
 		return 0
 	}
-	secs, err := strconv.Atoi(val)
-	if err != nil || secs <= 0 {
+
+	// Parse digit-only delay-seconds with a bounded accumulator so even a
+	// valid integer larger than the machine's int range safely hits the cap.
+	seconds := 0
+	isDelaySeconds := true
+	for _, r := range val {
+		if r < '0' || r > '9' {
+			isDelaySeconds = false
+			break
+		}
+		if seconds < 15 {
+			seconds = seconds*10 + int(r-'0')
+			if seconds > 15 {
+				seconds = 15
+			}
+		}
+	}
+	if isDelaySeconds {
+		return time.Duration(seconds) * time.Second
+	}
+
+	retryAt, err := http.ParseTime(val)
+	if err != nil || !retryAt.After(now) {
 		return 0
 	}
-	if secs > 15 {
-		secs = 15
+	delay := retryAt.Sub(now)
+	if delay > 15*time.Second {
+		return 15 * time.Second
 	}
-	return time.Duration(secs) * time.Second
+	return delay
 }
 
 func (c *Client) redactErr(err error) error {
