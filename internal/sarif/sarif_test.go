@@ -90,6 +90,39 @@ func TestMarshalSARIFLocationURIsAndRanges(t *testing.T) {
 	}
 }
 
+func TestMarshalSARIFMessagesNeverEmpty(t *testing.T) {
+	raw, err := Marshal([]evidence.Finding{
+		{RuleID: "CS-EMPTY"},
+		{RuleID: "CS-TITLE", Title: "Title is fallback"},
+	}, []security.Finding{{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc struct {
+		Runs []struct {
+			Results []struct {
+				RuleID string `json:"ruleId"`
+				Message struct {
+					Text string `json:"text"`
+				} `json:"message"`
+			} `json:"results"`
+		} `json:"runs"`
+	}
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]string{
+		"CS-EMPTY": "CodeSpider finding (CS-EMPTY)",
+		"CS-TITLE": "Title is fallback",
+		"CS-SECRET-001": "Secret detected in commit history",
+	}
+	for _, result := range doc.Runs[0].Results {
+		if result.Message.Text != want[result.RuleID] {
+			t.Errorf("%s message = %q, want %q", result.RuleID, result.Message.Text, want[result.RuleID])
+		}
+	}
+}
+
 func TestMarshalSARIFReportingDescriptors(t *testing.T) {
 	raw, err := Marshal([]evidence.Finding{
 		{RuleID: "CS-B", Body: "first"},

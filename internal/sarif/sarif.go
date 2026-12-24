@@ -98,7 +98,7 @@ func Marshal(findings []evidence.Finding, secrets []security.Finding) ([]byte, e
 			RuleID:     ruleID,
 			RuleIndex:  addRule(ruleID),
 			Level:      sarifLevel(f.Severity),
-			Message:    message{Text: f.Body},
+			Message:    message{Text: findingMessage(f.Title, f.Body, ruleID)},
 			Properties: map[string]any{
 				"evidenceState":   f.State,
 				"evidence":        f.Evidence,
@@ -133,7 +133,7 @@ func Marshal(findings []evidence.Finding, secrets []security.Finding) ([]byte, e
 			RuleID:    "CS-SECRET-001",
 			RuleIndex: addRule("CS-SECRET-001"),
 			Level:     "error",
-			Message: message{Text: s.Kind + " (" + s.MaskedPreview + ") detected in commit history"},
+			Message: message{Text: secretMessage(s)},
 			Properties: map[string]any{
 				"evidenceState": evidence.StateStaticallySupported,
 				"inHistoryOnly": s.InHistoryOnly,
@@ -166,6 +166,27 @@ func Marshal(findings []evidence.Finding, secrets []security.Finding) ([]byte, e
 		}},
 	}
 	return json.MarshalIndent(doc, "", "  ")
+}
+
+func findingMessage(title, body, ruleID string) string {
+	if body != "" {
+		return body
+	}
+	if title != "" {
+		return title
+	}
+	return "CodeSpider finding (" + ruleID + ")"
+}
+
+func secretMessage(f security.Finding) string {
+	kind := f.Kind
+	if kind == "" {
+		kind = "Secret"
+	}
+	if f.MaskedPreview == "" {
+		return kind + " detected in commit history"
+	}
+	return kind + " (" + f.MaskedPreview + ") detected in commit history"
 }
 
 func reportingDescriptors(ruleIDs []string) []reportingDescriptor {
