@@ -63,6 +63,7 @@ type Summary struct {
 	SeverityAccuracy    float64                    `json:"severity_accuracy"`
 	ByCategory          map[string]CategorySummary `json:"by_category,omitempty"`
 	AvgLatencyMs        float64                    `json:"avg_latency_ms"`
+	AllocatedBytes      uint64                     `json:"allocated_bytes"`
 	PeakAllocBytes      uint64                     `json:"peak_alloc_bytes"`
 }
 
@@ -187,28 +188,38 @@ func RunWithMode(datasetName, mode string, cases []Case, llmPredictor PredictorF
 			catKey := strings.ToLower(exp.Category)
 			cs := sum.ByCategory[catKey]
 			found := false
+			bestIndex := -1
+			bestDistance := int64(0)
 			for pi, pred := range predicted {
-				if matchedPred[pi] {
+				if matchedPred[pi] || !matchFileAndCategory(exp, pred) {
 					continue
 				}
-				if matchFileAndCategory(exp, pred) {
-					matchedPred[pi] = true
-					found = true
-					sum.TruePositives++
-					cs.TruePositives++
-					if exp.Line > 0 {
-						lineChecks++
-						if abs64(pred.EndLine-exp.Line) <= 3 {
-							lineHits++
-						}
+				distance := int64(0)
+				if exp.Line > 0 {
+					distance = abs64(pred.EndLine - exp.Line)
+				}
+				if bestIndex == -1 || (exp.Line > 0 && distance < bestDistance) {
+					bestIndex = pi
+					bestDistance = distance
+				}
+			}
+			if bestIndex != -1 {
+				pred := predicted[bestIndex]
+				matchedPred[bestIndex] = true
+				found = true
+				sum.TruePositives++
+				cs.TruePositives++
+				if exp.Line > 0 {
+					lineChecks++
+					if bestDistance <= 3 {
+						lineHits++
 					}
-					if exp.Severity != "" {
-						sevChecks++
-						if strings.EqualFold(exp.Severity, pred.Severity) {
-							sevHits++
-						}
+				}
+				if exp.Severity != "" {
+					sevChecks++
+					if strings.EqualFold(exp.Severity, pred.Severity) {
+						sevHits++
 					}
-					break
 				}
 			}
 			if !found {
@@ -230,7 +241,8 @@ func RunWithMode(datasetName, mode string, cases []Case, llmPredictor PredictorF
 
 	runtime.ReadMemStats(&memStatsAfter)
 	if memStatsAfter.TotalAlloc > memStatsBefore.TotalAlloc {
-		sum.PeakAllocBytes = memStatsAfter.TotalAlloc - memStatsBefore.TotalAlloc
+		sum.AllocatedBytes = memStatsAfter.TotalAlloc - memStatsBefore.TotalAlloc
+		sum.PeakAllocBytes = sum.AllocatedBytes
 	}
 	if len(cases) > 0 {
 		sum.AvgLatencyMs = float64(totalLatency.Milliseconds()) / float64(len(cases))

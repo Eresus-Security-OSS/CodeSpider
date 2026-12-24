@@ -49,6 +49,43 @@ func TestLoadJSONLScannerErrorHasPhysicalLineContext(t *testing.T) {
 	}
 }
 
+func TestRunWithModeReportsAllocatedBytes(t *testing.T) {
+	sum, err := RunWithMode("empty.jsonl", "deterministic-only", nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sum.AllocatedBytes == 0 {
+		t.Fatal("allocated_bytes should report the measured TotalAlloc delta")
+	}
+	if sum.PeakAllocBytes != sum.AllocatedBytes {
+		t.Fatalf("legacy peak_alloc_bytes value = %d, want compatibility value %d", sum.PeakAllocBytes, sum.AllocatedBytes)
+	}
+}
+
+func TestRunWithModeMatchesNearestFinding(t *testing.T) {
+	exp := Case{
+		ID:       "nearest",
+		Expected: []ExpectedIssue{{File: "main.go", Line: 40, Category: "api", Severity: "high"}},
+	}
+	predictor := func(Case) []evidence.Finding {
+		return []evidence.Finding{
+			{Path: "main.go", EndLine: 4, Category: "api", Severity: "low"},
+			{Path: "main.go", EndLine: 40, Category: "api", Severity: "high"},
+		}
+	}
+
+	sum, err := RunWithMode("nearest.jsonl", "llm-only", []Case{exp}, predictor)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sum.TruePositives != 1 || sum.FalsePositives != 1 || sum.FalseNegatives != 0 {
+		t.Fatalf("unexpected finding counts: %+v", sum)
+	}
+	if sum.LineAccuracy != 1 || sum.SeverityAccuracy != 1 {
+		t.Fatalf("nearest finding was not used for accuracy: %+v", sum)
+	}
+}
+
 func TestMaterializeFilesRejectsUnsafeAndAliasedPaths(t *testing.T) {
 	cases := []struct {
 		name  string
