@@ -487,9 +487,12 @@ func applyField(fullKey, rawVal string, cfg *Config) error {
 	case "llm.fast_model":
 		cfg.LLMFastModel = val
 	case "llm.timeout_seconds":
-		n, err := strconv.Atoi(val)
+		n, err := strconv.ParseInt(val, 10, 64)
 		if err != nil {
-			return err
+			return fmt.Errorf("llm.timeout_seconds: %w", err)
+		}
+		if n <= 0 || n > maxReconcileIntervalSeconds {
+			return fmt.Errorf("llm.timeout_seconds must be between 1 and %d, got %d", maxReconcileIntervalSeconds, n)
 		}
 		cfg.LLMTimeout = time.Duration(n) * time.Second
 	case "llm.max_retries":
