@@ -599,9 +599,13 @@ func handleDryRun(w http.ResponseWriter, r *http.Request, pool *worker.Pool) {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
-	body, err := io.ReadAll(io.LimitReader(r.Body, 1<<20))
+	body, err := io.ReadAll(io.LimitReader(r.Body, (1<<20)+1))
 	if err != nil {
 		http.Error(w, "failed to read request", http.StatusBadRequest)
+		return
+	}
+	if len(body) > 1<<20 {
+		http.Error(w, "request body too large", http.StatusRequestEntityTooLarge)
 		return
 	}
 	var req struct {
