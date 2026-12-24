@@ -57,6 +57,29 @@ func TestDoctorChecksEndpointsWithoutPosting(t *testing.T) {
 	}
 }
 
+func TestDoctorModelOnlyDoesNotNeedForgeSelection(t *testing.T) {
+	modelCalls := 0
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /v1/models", func(w http.ResponseWriter, _ *http.Request) {
+		modelCalls++
+		fmt.Fprint(w, `{"data":[{"id":"reviewer"}]}`)
+	})
+	mux.HandleFunc("/api/v1/repos/", func(w http.ResponseWriter, _ *http.Request) {
+		t.Error("model-only made a forge request")
+	})
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+	cfg := filepath.Join(t.TempDir(), "codespider.yaml")
+	data := fmt.Sprintf("gitea:\n  base_url: %s\n  token: unused\nllm:\n  base_url: %s/v1\n  model: reviewer\n", srv.URL, srv.URL)
+	if err := os.WriteFile(cfg, []byte(data), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var out, stderr bytes.Buffer
+	if code := runDoctorCLI([]string{"-f", cfg, "-model-only"}, &out, &stderr); code != 0 || modelCalls != 1 || !strings.Contains(out.String(), "OK model:") {
+		t.Fatalf("exit=%d calls=%d out=%s err=%s", code, modelCalls, out.String(), stderr.String())
+	}
+}
+
 func TestDoctorJSONConfigOnlyReport(t *testing.T) {
 	cfg := filepath.Join(t.TempDir(), "codespider.yaml")
 	data := "gitea:\\n  base_url: http://127.0.0.1:3000\\n  token: fixture-secret\\n  repos: [team/invoices]\\nllm:\\n  base_url: http://127.0.0.1:4000/v1\\n  api_key: fixture-key\\n  model: reviewer\\n"

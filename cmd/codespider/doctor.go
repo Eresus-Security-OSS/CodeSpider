@@ -23,6 +23,7 @@ func runDoctorCLI(args []string, out, stderr io.Writer) int {
 	configPath := fs.String("f", "", "Path to codespider.yaml")
 	repo := fs.String("repo", "", "Repository to check (owner/repo); defaults to the sole configured repository")
 	configOnly := fs.Bool("config-only", false, "Validate local configuration without network requests")
+	modelOnly := fs.Bool("model-only", false, "Check only the configured model endpoint")
 	jsonMode := fs.Bool("json", false, "Print a stable JSON diagnostic report")
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
@@ -30,8 +31,8 @@ func runDoctorCLI(args []string, out, stderr io.Writer) int {
 		}
 		return 2
 	}
-	if fs.NArg() != 0 || (*configOnly && *repo != "") {
-		fmt.Fprintln(stderr, "doctor: use -f and either -repo owner/repo or -config-only; no positional arguments")
+	if fs.NArg() != 0 || (*configOnly && (*repo != "" || *modelOnly)) || (*modelOnly && *repo != "") {
+		fmt.Fprintln(stderr, "doctor: use -f and either -repo owner/repo, -config-only, or -model-only; no positional arguments")
 		return 2
 	}
 	cfg, err := config.LoadFromFile(config.ResolvePath(*configPath))
@@ -44,20 +45,31 @@ func runDoctorCLI(args []string, out, stderr io.Writer) int {
 		return 1
 	}
 	forgeURL, modelURL := forgeAPIURL(cfg), cfg.LLMBaseURL
-	if !doctorValidURL(forgeURL) || !doctorValidURL(modelURL) {
-		fmt.Fprintln(stderr, "FAIL config: forge and model URLs must be HTTP(S) without embedded credentials, query strings, or fragments")
+	if (!*modelOnly && !doctorValidURL(forgeURL)) || !doctorValidURL(modelURL) {
+		fmt.Fprintln(stderr, "FAIL config: checked service URL must be HTTP(S) without embedded credentials, query strings, or fragments")
 		return 1
 	}
-	_, tokenSource, err := newForgeProvider(cfg)
-	if err != nil {
-		fmt.Fprintln(stderr, "FAIL config: GitHub App key could not be loaded; check the key path and PEM format")
-		return 1
+	var tokenSource func(context.Context) (string, error)
+	if !*modelOnly {
+		_, tokenSource, err = newForgeProvider(cfg)
+		if err != nil {
+			fmt.Fprintln(stderr, "FAIL config: GitHub App key could not be loaded; check the key path and PEM format")
+			return 1
+		}
 	}
 	if *jsonMode {
 		return runDoctorJSON(cfg, *configOnly, *repo, out, stderr, tokenSource)
 	}
 	fmt.Fprintln(out, "OK config: YAML and local credentials loaded")
 	if *configOnly {
+		return 0
+	}
+	if *modelOnly {
+		client := doctorHTTPClient()
+		if err := doctorModel(client, cfg, out); err != nil {
+			fmt.Fprintf(stderr, "FAIL model: %v\\n", err)
+			return 1
+		}
 		return 0
 	}
 	if *repo == "" {
@@ -74,10 +86,7 @@ func runDoctorCLI(args []string, out, stderr io.Writer) int {
 		return 2
 	}
 
-	client := &http.Client{
-		Timeout:       5 * time.Second,
-		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
-	}
+		client := doctorHTTPClient()
 	forgeErr := doctorForge(client, tokenSource, cfg.ForgeProvider, forgeURL, owner, name, out)
 	modelErr := doctorModel(client, cfg, out)
 	if forgeErr != nil {
@@ -156,6 +165,13 @@ func runDoctorJSON(cfg config.Config, configOnly bool, repo string, out, stderr 
 		return 1
 	}
 	return code
+}
+
+func doctorHTTPClient() *http.Client {
+	return &http.Client{
+		Timeout:       5 * time.Second,
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}
 }
 
 func doctorValidURL(raw string) bool {
