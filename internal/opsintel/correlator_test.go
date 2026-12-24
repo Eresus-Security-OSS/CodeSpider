@@ -46,6 +46,42 @@ func TestCorrelatorMatchesPathBoundariesWithLLMSharing(t *testing.T) {
 	}
 }
 
+func TestLoadTelemetryFileSizeLimit(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "telemetry.json")
+
+	t.Run("missing file remains optional", func(t *testing.T) {
+		c, err := Load(filepath.Join(dir, "missing.json"), false)
+		if err != nil || c == nil {
+			t.Fatalf("Load() = (%v, %v), want non-nil correlator and no error", c, err)
+		}
+		annotations, prompt := c.Correlate("acme/api", []string{"internal/auth/file.go"})
+		if len(annotations) != 0 || prompt != "" {
+			t.Fatalf("missing file produced telemetry: annotations=%+v prompt=%q", annotations, prompt)
+		}
+	})
+
+	t.Run("exact limit accepted", func(t *testing.T) {
+		raw := []byte("[]" + strings.Repeat(" ", MaxTelemetryFileSize-2))
+		if err := os.WriteFile(path, raw, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := Load(path, false); err != nil {
+			t.Fatalf("Load() rejected %d-byte file: %v", len(raw), err)
+		}
+	})
+
+	t.Run("over limit rejected", func(t *testing.T) {
+		raw := []byte("[]" + strings.Repeat(" ", MaxTelemetryFileSize-1))
+		if err := os.WriteFile(path, raw, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := Load(path, false); err == nil || !strings.Contains(err.Error(), "maximum size") {
+			t.Fatalf("Load() error = %v, want maximum-size error", err)
+		}
+	})
+}
+
 func TestCorrelatorRedactsAndGatesLLMSharing(t *testing.T) {
 	p := filepath.Join(t.TempDir(), "telemetry.json")
 	raw := `[{"source":"sentry","repo":"acme/api","path_prefix":"internal/auth","metric":"exception","summary":"panic with Bearer ghp_1234567890abcdef1234"}]`
