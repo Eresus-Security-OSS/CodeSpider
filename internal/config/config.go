@@ -140,6 +140,15 @@ func ResolvePath(flagPath string) string {
 
 // LoadFromFile reads YAML configuration from path and validates required fields.
 func LoadFromFile(path string) (Config, error) {
+	return loadFromFile(path, false)
+}
+
+// LoadStrictFromFile reads and validates YAML configuration, rejecting unknown or malformed entries.
+func LoadStrictFromFile(path string) (Config, error) {
+	return loadFromFile(path, true)
+}
+
+func loadFromFile(path string, strict bool) (Config, error) {
 	f, err := os.Open(path)
 	if err != nil {
 		return Config{}, fmt.Errorf("read config %s: %w", path, err)
@@ -155,7 +164,7 @@ func LoadFromFile(path string) (Config, error) {
 	}
 
 	cfg := Default()
-	if err := parseYAML(string(raw), &cfg); err != nil {
+	if err := parseYAMLMode(string(raw), &cfg, strict); err != nil {
 		return Config{}, fmt.Errorf("parse config %s: %w", path, err)
 	}
 
@@ -239,6 +248,10 @@ func (c Config) Validate() error {
 }
 
 func parseYAML(content string, cfg *Config) error {
+	return parseYAMLMode(content, cfg, false)
+}
+
+func parseYAMLMode(content string, cfg *Config, strict bool) error {
 	lines := strings.Split(content, "\n")
 	section := ""
 	inListKey := ""

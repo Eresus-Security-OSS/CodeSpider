@@ -326,6 +326,22 @@ func TestResolvePathPrecedence(t *testing.T) {
 	}
 }
 
+func TestLoadStrictFromFileValidConfig(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "strict.yaml")
+	content := "gitea:\n  base_url: https://gitea.example.com\n  token: ${TEST_STRICT_TOKEN}\n"
+	t.Setenv("TEST_STRICT_TOKEN", "strict-secret")
+	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := LoadStrictFromFile(path)
+	if err != nil {
+		t.Fatalf("strict load rejected valid config: %v", err)
+	}
+	if cfg.GiteaToken != "strict-secret" {
+		t.Fatalf("strict load did not preserve env expansion")
+	}
+}
+
 func TestLoadFromFileValidationError(t *testing.T) {
 	cfgPath := filepath.Join(t.TempDir(), "bad.yaml")
 	if err := os.WriteFile(cfgPath, []byte("server:\n  listen_addr: \":8080\"\n"), 0o644); err != nil {
