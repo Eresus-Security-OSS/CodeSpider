@@ -148,7 +148,13 @@ func runReviewCLI(args []string) int {
 	}
 
 	if *sarifPath != "" {
-		rawSarif, sErr := sarif.Marshal(res.Findings, res.SecretFindings)
+		rawSarif, sErr := sarif.MarshalWithMetadata(res.Findings, res.SecretFindings, sarif.ExportMetadata{
+			Version: buildVersion(),
+			Repo:    owner + "/" + repo,
+			PR:      prNum,
+			Offline: *offline,
+			DryRun:  *dryRun,
+		})
 		if sErr != nil {
 			fmt.Fprintf(os.Stderr, "sarif marshal error: %v\n", sErr)
 			return 1

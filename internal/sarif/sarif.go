@@ -17,8 +17,22 @@ type logDoc struct {
 }
 
 type run struct {
-	Tool    tool     `json:"tool"`
-	Results []result `json:"results"`
+	Tool        tool         `json:"tool"`
+	Results     []result     `json:"results"`
+	Invocations []invocation `json:"invocations,omitempty"`
+}
+
+type invocation struct {
+	ExecutionSuccessful bool           `json:"executionSuccessful"`
+	Properties          map[string]any `json:"properties,omitempty"`
+}
+
+type ExportMetadata struct {
+	Version string
+	Repo    string
+	PR      int64
+	Offline bool
+	DryRun  bool
 }
 
 type tool struct {
@@ -28,6 +42,7 @@ type tool struct {
 type driver struct {
 	Name           string                `json:"name"`
 	InformationURI string                `json:"informationUri"`
+	Version        string                `json:"version,omitempty"`
 	Rules          []reportingDescriptor `json:"rules,omitempty"`
 }
 
@@ -70,6 +85,11 @@ type region struct {
 
 // Marshal serializes findings and secret scan alerts as SARIF 2.1.0 JSON.
 func Marshal(findings []evidence.Finding, secrets []security.Finding) ([]byte, error) {
+	return MarshalWithMetadata(findings, secrets, ExportMetadata{})
+}
+
+// MarshalWithMetadata serializes findings and records the producing CLI context.
+func MarshalWithMetadata(findings []evidence.Finding, secrets []security.Finding, metadata ExportMetadata) ([]byte, error) {
 	results := make([]result, 0, len(findings)+len(secrets))
 	ruleIndexes := make(map[string]int, len(findings)+len(secrets))
 	ruleIDs := make([]string, 0, len(findings)+len(secrets))
@@ -160,15 +180,32 @@ func Marshal(findings []evidence.Finding, secrets []security.Finding) ([]byte, e
 				Driver: driver{
 					Name:           "CodeSpider",
 					InformationURI: "https://github.com/Eresus-Security-OSS/CodeSpider",
+					Version:        metadata.Version,
 					Rules:          reportingDescriptors(ruleIDs),
 				},
 			},
 			Results: results,
+			Invocations: []invocation{{
+				ExecutionSuccessful: true,
+				Properties:          invocationProperties(metadata),
+			}},
 		}},
 	}
 	return json.MarshalIndent(doc, "", "  ")
 }
 
+func invocationProperties(metadata ExportMetadata) map[string]any {
+	properties := make(map[string]any, 4)
+	if metadata.Repo != "" {
+		properties["repository"] = metadata.Repo
+	}
+	if metadata.PR > 0 {
+		properties["pullRequest"] = metadata.PR
+	}
+	properties["offline"] = metadata.Offline
+	properties["dryRun"] = metadata.DryRun
+	return properties
+}
 func findingMessage(title, body, ruleID string) string {
 	if body != "" {
 		return body

@@ -92,6 +92,42 @@ func TestMarshalSARIFLocationURIsAndRanges(t *testing.T) {
 	}
 }
 
+func TestMarshalSARIFInvocationMetadata(t *testing.T) {
+	raw, err := MarshalWithMetadata(nil, nil, ExportMetadata{
+		Version: "v1.2.3",
+		Repo:    "owner/repo",
+		PR:      42,
+		Offline: true,
+		DryRun:  true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc struct {
+		Runs []struct {
+			Tool struct {
+				Driver struct {
+					Version string `json:"version"`
+				} `json:"driver"`
+			} `json:"tool"`
+			Invocations []struct {
+				ExecutionSuccessful bool           `json:"executionSuccessful"`
+				Properties          map[string]any `json:"properties"`
+			} `json:"invocations"`
+		} `json:"runs"`
+	}
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		t.Fatal(err)
+	}
+	run := doc.Runs[0]
+	if run.Tool.Driver.Version != "v1.2.3" || len(run.Invocations) != 1 || !run.Invocations[0].ExecutionSuccessful {
+		t.Fatalf("unexpected metadata: %+v", run)
+	}
+	properties := run.Invocations[0].Properties
+	if properties["repository"] != "owner/repo" || properties["pullRequest"] != float64(42) || properties["offline"] != true || properties["dryRun"] != true {
+		t.Fatalf("invocation properties = %#v", properties)
+	}
+}
 func TestMarshalSARIFMessagesNeverEmpty(t *testing.T) {
 	raw, err := Marshal([]evidence.Finding{
 		{RuleID: "CS-EMPTY"},
