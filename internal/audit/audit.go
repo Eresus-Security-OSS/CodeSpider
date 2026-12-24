@@ -4,6 +4,7 @@ package audit
 import (
 	"bufio"
 	"encoding/json"
+	"io"
 	"os"
 	"path/filepath"
 	"sync"
@@ -69,19 +70,27 @@ func (l *Logger) ReadRecent(limit int) ([]Event, error) {
 		limit = 100
 	}
 	l.mu.Lock()
-	defer l.mu.Unlock()
-
 	f, err := os.Open(l.path)
 	if err != nil {
+		l.mu.Unlock()
 		if os.IsNotExist(err) {
 			return nil, nil
 		}
 		return nil, err
 	}
+	info, err := f.Stat()
+	if err != nil {
+		_ = f.Close()
+		l.mu.Unlock()
+		return nil, err
+	}
+	size := info.Size()
+	l.mu.Unlock()
 	defer f.Close()
 
-	var all []Event
-	sc := bufio.NewScanner(f)
+	events := make([]Event, 0, limit)
+	next := 0
+	sc := bufio.NewScanner(io.NewSectionReader(f, 0, size))
 	sc.Buffer(make([]byte, 8*1024), 512*1024)
 	for sc.Scan() {
 		line := sc.Bytes()
@@ -89,19 +98,23 @@ func (l *Logger) ReadRecent(limit int) ([]Event, error) {
 			continue
 		}
 		var ev Event
-		if json.Unmarshal(line, &ev) == nil {
-			all = append(all, ev)
+		if json.Unmarshal(line, &ev) != nil {
+			continue
 		}
+		if len(events) < limit {
+			events = append(events, ev)
+			continue
+		}
+		events[next] = ev
+		next = (next + 1) % limit
 	}
 	if err := sc.Err(); err != nil {
 		return nil, err
 	}
-	if len(all) > limit {
-		all = all[len(all)-limit:]
+
+	recent := make([]Event, len(events))
+	for i := range recent {
+		recent[i] = events[(next+len(events)-1-i)%len(events)]
 	}
-	// Reverse to newest-first.
-	for i, j := 0, len(all)-1; i < j; i, j = i+1, j-1 {
-		all[i], all[j] = all[j], all[i]
-	}
-	return all, nil
+	return recent, nil
 }
