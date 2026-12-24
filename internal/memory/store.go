@@ -194,8 +194,19 @@ func (s *Store) RecordIncident(authorized bool, inc IncidentRecord) error {
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.state.Incidents = append(s.state.Incidents, inc)
-	return s.saveLocked()
+	if s.path == "" {
+		s.state.Incidents = append(s.state.Incidents, inc)
+		return nil
+	}
+	next := s.state
+	next.Incidents = make([]IncidentRecord, len(s.state.Incidents)+1)
+	copy(next.Incidents, s.state.Incidents)
+	next.Incidents[len(s.state.Incidents)] = inc
+	if err := s.saveSnapshotLocked(next); err != nil {
+		return err
+	}
+	s.state = next
+	return nil
 }
 
 // Delete removes a rule ID, feedback key, or incident ID; requires authorized=true.

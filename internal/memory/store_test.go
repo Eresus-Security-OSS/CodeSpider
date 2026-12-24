@@ -29,6 +29,24 @@ func TestRecordFeedbackSaveFailureLeavesStateUnchanged(t *testing.T) {
 	}
 }
 
+func TestRecordIncidentSaveFailureLeavesStateUnchanged(t *testing.T) {
+	st, err := Open("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.RecordIncident(true, IncidentRecord{ID: "prior", Summary: "prior incident"}); err != nil {
+		t.Fatal(err)
+	}
+	st.path = t.TempDir() + "/missing/memory.json"
+
+	if err := st.RecordIncident(true, IncidentRecord{ID: "new", Summary: "new incident"}); err == nil {
+		t.Fatal("RecordIncident succeeded with an unavailable parent directory")
+	}
+	incidents := st.Export().Incidents
+	if len(incidents) != 1 || incidents[0].ID != "prior" {
+		t.Fatalf("incidents changed after failed save: %#v", incidents)
+	}
+}
 func TestUpsertRuleSaveFailureLeavesVersionUnchanged(t *testing.T) {
 	st, err := Open("")
 	if err != nil {
