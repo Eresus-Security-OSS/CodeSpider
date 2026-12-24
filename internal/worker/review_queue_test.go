@@ -35,6 +35,29 @@ func restorePool(t *testing.T, dir, forgeURL string, cfg Config, want int) *Pool
 	return pool
 }
 
+func TestRestoreReviewQueueRejectsMissingForge(t *testing.T) {
+	pool := NewPool(Config{})
+	if count, err := pool.RestoreReviewQueue(t.TempDir(), "https://forge.example.invalid"); err == nil {
+		t.Fatalf("expected missing forge error, got count %d", count)
+	} else if !strings.Contains(err.Error(), "forge provider") {
+		t.Fatalf("unexpected error: %v", err)
+	}
+}
+
+func TestRestoreReviewQueueRejectsDuplicateInitialization(t *testing.T) {
+	const forgeURL = "https://forge.example.invalid"
+	pool := NewPool(Config{Gitea: gitea.NewClient(forgeURL, "")})
+	dir := t.TempDir()
+	if count, err := pool.RestoreReviewQueue(dir, forgeURL); count != 0 || err != nil {
+		t.Fatalf("initial restore: count=%d err=%v", count, err)
+	}
+	if count, err := pool.RestoreReviewQueue(dir, forgeURL); err == nil {
+		t.Fatalf("expected duplicate initialization error, got count %d", count)
+	} else if !strings.Contains(err.Error(), "already initialized") {
+		t.Fatalf("unexpected error: %v", err)
+	}
+}
+
 func TestReviewQueueRestoresFIFOAndHonorsReducedCapacity(t *testing.T) {
 	const forgeURL = "https://forge.example.invalid"
 	dir := t.TempDir()
