@@ -306,6 +306,6 @@ func (p *Pool) RequeueDeadLetter(ctx context.Context, owner, repo string, number
 	}
 	trigger := gitea.ReviewTrigger{Kind: "pr_review", Owner: item.Owner, Repo: item.Repo, PRNumber: item.PRNumber, HeadSHA: item.HeadSHA}
 	p.populateReviewTrigger(&trigger, pr)
-	queued, err := p.enqueueReview(queuedReview{ReviewTrigger: trigger, recovered: true})
+	queued, err := p.enqueueReview(queuedReview{ReviewTrigger: trigger, recovered: true, deadLetterReplay: true})
 	return queued, err
 }

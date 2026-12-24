@@ -23,8 +23,9 @@ const maxQueueRecordBytes = 16 << 10
 
 type queuedReview struct {
 	gitea.ReviewTrigger
-	recovered bool
-	queuedAt  time.Time
+	recovered        bool
+	deadLetterReplay bool
+	queuedAt         time.Time
 }
 
 type queueRecord struct {
@@ -32,6 +33,7 @@ type queueRecord struct {
 	Repo   string `json:"repo"`
 	Number int64  `json:"number"`
 	SHA    string `json:"sha"`
+	Replay bool   `json:"replay,omitempty"`
 }
 
 type reviewSpool struct {
@@ -91,7 +93,7 @@ func openReviewSpool(dir string) (*reviewSpool, []queuedReview, error) {
 		if err != nil || id == 0 || !entry.Type().IsRegular() || name != queueFilename(id) {
 			return nil, nil, fmt.Errorf("invalid review queue file %q", name)
 		}
-		trigger, err := readQueueRecord(filepath.Join(dir, name))
+		trigger, replay, err := readQueueRecord(filepath.Join(dir, name))
 		if err != nil {
 			return nil, nil, fmt.Errorf("restore review queue file %q: %w", name, err)
 		}
@@ -105,43 +107,46 @@ func openReviewSpool(dir string) (*reviewSpool, []queuedReview, error) {
 		if err != nil {
 			return nil, nil, err
 		}
-		jobs = append(jobs, queuedReview{ReviewTrigger: trigger, recovered: true, queuedAt: info.ModTime()})
+		jobs = append(jobs, queuedReview{ReviewTrigger: trigger, recovered: true, deadLetterReplay: replay, queuedAt: info.ModTime()})
 	}
 	return spool, jobs, nil
 }
 
-func readQueueRecord(path string) (gitea.ReviewTrigger, error) {
+func readQueueRecord(path string) (gitea.ReviewTrigger, bool, error) {
 	f, err := os.Open(path)
 	if err != nil {
-		return gitea.ReviewTrigger{}, err
+		return gitea.ReviewTrigger{}, false, err
 	}
 	defer f.Close()
 	data, err := io.ReadAll(io.LimitReader(f, maxQueueRecordBytes+1))
 	if err != nil {
-		return gitea.ReviewTrigger{}, err
+		return gitea.ReviewTrigger{}, false, err
 	}
 	var rec queueRecord
 	if len(data) > maxQueueRecordBytes || json.Unmarshal(data, &rec) != nil {
-		return gitea.ReviewTrigger{}, errors.New("invalid queue record")
+		return gitea.ReviewTrigger{}, false, errors.New("invalid queue record")
 	}
 	return gitea.ReviewTrigger{
 		Kind: "pr_review", Owner: rec.Owner, Repo: rec.Repo, PRNumber: rec.Number, HeadSHA: rec.SHA,
-	}, nil
+	}, rec.Replay, nil
 }
 
 func queueFilename(id uint64) string {
 	return fmt.Sprintf("%020d.json", id)
 }
 
-func (s *reviewSpool) save(key reviewQueueKey) error {
-	if s.pending[key] != 0 {
+func (s *reviewSpool) save(key reviewQueueKey, replay bool) error {
+	if id := s.pending[key]; id != 0 {
+		if replay {
+			return s.markReplay(key, id)
+		}
 		return nil
 	}
 	id := s.lastID + 1
 	if id == 0 {
 		return errors.New("review queue sequence exhausted")
 	}
-	data, err := json.Marshal(queueRecord{Owner: key.owner, Repo: key.repo, Number: key.number, SHA: key.sha})
+	data, err := json.Marshal(queueRecord{Owner: key.owner, Repo: key.repo, Number: key.number, SHA: key.sha, Replay: replay})
 	if err != nil {
 		return err
 	}
@@ -175,6 +180,40 @@ func (s *reviewSpool) save(key reviewQueueKey) error {
 	committed = true
 	s.lastID = id
 	s.pending[key] = id
+	return nil
+}
+
+func (s *reviewSpool) markReplay(key reviewQueueKey, id uint64) error {
+	data, err := json.Marshal(queueRecord{Owner: key.owner, Repo: key.repo, Number: key.number, SHA: key.sha, Replay: true})
+	if err != nil {
+		return err
+	}
+	f, err := os.CreateTemp(s.dir, ".pending-")
+	if err != nil {
+		return err
+	}
+	name := f.Name()
+	committed := false
+	defer func() {
+		if !committed {
+			_ = os.Remove(name)
+		}
+	}()
+	if _, err := f.Write(data); err != nil {
+		_ = f.Close()
+		return err
+	}
+	if err := f.Sync(); err != nil {
+		_ = f.Close()
+		return err
+	}
+	if err := f.Close(); err != nil {
+		return err
+	}
+	if err := os.Rename(name, filepath.Join(s.dir, queueFilename(id))); err != nil {
+		return err
+	}
+	committed = true
 	return nil
 }
 

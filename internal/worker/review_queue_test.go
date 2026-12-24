@@ -35,6 +35,67 @@ func restorePool(t *testing.T, dir, forgeURL string, cfg Config, want int) *Pool
 	return pool
 }
 
+func TestReviewQueuePersistsExplicitDeadLetterReplayMarker(t *testing.T) {
+	dir := t.TempDir()
+	spool, _, err := openReviewSpool(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	key, ok := queueKey(queuedPR(7))
+	if !ok {
+		t.Fatal("test trigger has no queue identity")
+	}
+	if err := spool.save(key, false); err != nil {
+		t.Fatal(err)
+	}
+	if err := spool.save(key, true); err != nil {
+		t.Fatal(err)
+	}
+	_, restored, err := openReviewSpool(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(restored) != 1 || !restored[0].deadLetterReplay {
+		t.Fatalf("explicit replay marker was not restored: %+v", restored)
+	}
+}
+
+func TestArchivedQueueRecordIsNotRestoredAsAutomaticReplay(t *testing.T) {
+	const forgeURL = "https://forge.example.invalid"
+	dir := t.TempDir()
+	cfg := Config{Workers: 1, QueueSize: 2, Gitea: gitea.NewClient(forgeURL, "")}
+	pool := restorePool(t, dir, forgeURL, cfg, 0)
+	if err := pool.OpenReviewOperations(0, 0); err != nil {
+		t.Fatal(err)
+	}
+	trigger := queuedPR(7)
+	if err := pool.rememberExhausted(trigger); err != nil {
+		t.Fatal(err)
+	}
+	key, ok := queueKey(trigger)
+	if !ok {
+		t.Fatal("test trigger has no queue identity")
+	}
+	if err := pool.spool.save(key, false); err != nil {
+		t.Fatal(err)
+	}
+	restarted := restorePool(t, dir, forgeURL, cfg, 1)
+	if err := restarted.OpenReviewOperations(0, 0); err != nil {
+		t.Fatal(err)
+	}
+	job, ok := restarted.dequeue(context.Background())
+	if !ok {
+		t.Fatal("interrupted queue record was not restored")
+	}
+	restarted.handleTrigger(context.Background(), 0, job)
+	if depth := restarted.QueueDepth(); depth != 0 {
+		t.Fatalf("archived automatic review was re-dispatched: queue depth=%d", depth)
+	}
+	if len(restarted.ListDeadLetters()) != 1 {
+		t.Fatal("archived review was removed while skipping interrupted queue record")
+	}
+}
+
 func TestRestoreReviewQueueRejectsMissingForge(t *testing.T) {
 	pool := NewPool(Config{})
 	if count, err := pool.RestoreReviewQueue(t.TempDir(), "https://forge.example.invalid"); err == nil {

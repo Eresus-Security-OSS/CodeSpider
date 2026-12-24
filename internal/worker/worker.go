@@ -466,7 +466,7 @@ func (p *Pool) enqueueReview(job queuedReview) (bool, error) {
 		return false, gitea.ErrReviewQueueFull
 	}
 	if tracked && p.spool != nil {
-		if err := p.spool.save(key); err != nil {
+		if err := p.spool.save(key, job.deadLetterReplay); err != nil {
 			p.queueDiskErrors++
 			p.logger.Error("failed to save queued review", "err", err)
 			p.appendReviewOutcome(t, reviewStatusFailed, reviewStageEnqueue, reviewReasonQueueStorage)
@@ -728,6 +728,9 @@ func (p *Pool) handleTrigger(parentCtx context.Context, workerID int, job queued
 			}
 			delete(p.inFlight, key)
 		}()
+	}
+	if tracked && p.isDeadLetter(t) && !job.deadLetterReplay {
+		return
 	}
 	var tokens int
 	if p.budget != nil && isAutomaticReview(t) {
