@@ -88,6 +88,10 @@ func (b *Broker) Recent() []Event {
 	}
 	b.mu.RLock()
 	defer b.mu.RUnlock()
+	return b.recentLocked()
+}
+
+func (b *Broker) recentLocked() []Event {
 	out := make([]Event, b.historySize)
 	for i := range out {
 		out[i] = b.history[(b.historyStart+i)%b.historyLimit]
@@ -97,13 +101,27 @@ func (b *Broker) Recent() []Event {
 
 // Subscribe returns a channel that receives published events until ctx is canceled.
 func (b *Broker) Subscribe(ctx context.Context) <-chan Event {
+	_, ch := b.subscribe(ctx, false)
+	return ch
+}
+
+// SubscribeWithHistory atomically returns recent history and registers a live subscriber.
+func (b *Broker) SubscribeWithHistory(ctx context.Context) ([]Event, <-chan Event) {
+	return b.subscribe(ctx, true)
+}
+
+func (b *Broker) subscribe(ctx context.Context, withHistory bool) ([]Event, <-chan Event) {
 	ch := make(chan Event, 32)
 	if b == nil {
 		close(ch)
-		return ch
+		return nil, ch
 	}
 
 	b.mu.Lock()
+	var history []Event
+	if withHistory {
+		history = b.recentLocked()
+	}
 	b.subscribers[ch] = struct{}{}
 	b.mu.Unlock()
 
@@ -114,5 +132,5 @@ func (b *Broker) Subscribe(ctx context.Context) <-chan Event {
 		close(ch)
 		b.mu.Unlock()
 	}()
-	return ch
+	return history, ch
 }
