@@ -112,6 +112,7 @@ type Pool struct {
 	deadLetters     *deadLetterStore
 	opsFailures     atomic.Int64
 	queueDiskErrors uint64
+	draining        atomic.Bool
 }
 
 // Config bundles dependencies for the worker Pool.
@@ -433,6 +434,14 @@ func (p *Pool) resolveReconcileTargets(ctx context.Context, repos []string) ([]r
 	return out, nil
 }
 
+// ErrPoolDraining is returned when new work is submitted after shutdown begins.
+var ErrPoolDraining = errors.New("worker pool is draining")
+
+// SetDraining stops accepting new jobs without changing persisted queue state.
+func (p *Pool) SetDraining() {
+	p.draining.Store(true)
+}
+
 // Wait blocks until all worker and reconciler goroutines exit.
 func (p *Pool) Wait() {
 	p.wg.Wait()
@@ -440,6 +449,9 @@ func (p *Pool) Wait() {
 
 // Enqueue accepts a trigger or coalesces it with an outstanding automatic review of the same commit.
 func (p *Pool) Enqueue(t gitea.ReviewTrigger) error {
+	if p.draining.Load() {
+		return ErrPoolDraining
+	}
 	if p.isDeadLetter(t) {
 		return nil
 	}
@@ -456,6 +468,9 @@ func (p *Pool) enqueueReview(job queuedReview) (bool, error) {
 	key, tracked := queueKey(t)
 	p.historyMu.Lock()
 	defer p.historyMu.Unlock()
+	if p.draining.Load() {
+		return false, ErrPoolDraining
+	}
 	if _, exists := p.inFlight[key]; tracked && exists {
 		return false, nil
 	}

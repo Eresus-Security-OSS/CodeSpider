@@ -272,6 +272,7 @@ func main() {
 
 	<-ctx.Done()
 	lifecycle.setReady(false)
+	pool.SetDraining()
 	logger.Info("shutting down CodeSpider daemon")
 
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
