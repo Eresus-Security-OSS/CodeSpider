@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/Eresus-Security-OSS/CodeSpider/internal/config"
+	"github.com/Eresus-Security-OSS/CodeSpider/internal/skills"
 )
 
 func runDoctorCLI(args []string, out, stderr io.Writer) int {
@@ -25,6 +26,7 @@ func runDoctorCLI(args []string, out, stderr io.Writer) int {
 	configOnly := fs.Bool("config-only", false, "Validate local configuration without network requests")
 	modelOnly := fs.Bool("model-only", false, "Check only the configured model endpoint")
 	forgeOnly := fs.Bool("forge-only", false, "Check only the configured forge repository")
+	localOnly := fs.Bool("local-only", false, "Check local data directory and configured skills without network access")
 	jsonMode := fs.Bool("json", false, "Print a stable JSON diagnostic report")
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
@@ -32,8 +34,8 @@ func runDoctorCLI(args []string, out, stderr io.Writer) int {
 		}
 		return 2
 	}
-	if fs.NArg() != 0 || (*configOnly && (*repo != "" || *modelOnly || *forgeOnly)) || (*modelOnly && (*repo != "" || *forgeOnly)) {
-		fmt.Fprintln(stderr, "doctor: choose one diagnostic mode; -forge-only may be combined with -repo, but -model-only may not")
+	if fs.NArg() != 0 || (*configOnly && (*repo != "" || *modelOnly || *forgeOnly || *localOnly)) || (*modelOnly && (*repo != "" || *forgeOnly || *localOnly)) || (*forgeOnly && *localOnly) {
+		fmt.Fprintln(stderr, "doctor: choose one diagnostic mode; -forge-only may be combined with -repo")
 		return 2
 	}
 	cfg, err := config.LoadFromFile(config.ResolvePath(*configPath))
@@ -46,12 +48,12 @@ func runDoctorCLI(args []string, out, stderr io.Writer) int {
 		return 1
 	}
 	forgeURL, modelURL := forgeAPIURL(cfg), cfg.LLMBaseURL
-	if (!*modelOnly && !doctorValidURL(forgeURL)) || (!*forgeOnly && !doctorValidURL(modelURL)) {
+	if !*modelOnly && !*localOnly && !doctorValidURL(forgeURL) || !*forgeOnly && !*localOnly && !doctorValidURL(modelURL) {
 		fmt.Fprintln(stderr, "FAIL config: checked service URL must be HTTP(S) without embedded credentials, query strings, or fragments")
 		return 1
 	}
 	var tokenSource func(context.Context) (string, error)
-	if !*modelOnly {
+	if !*modelOnly && !*localOnly {
 		_, tokenSource, err = newForgeProvider(cfg)
 		if err != nil {
 			fmt.Fprintln(stderr, "FAIL config: GitHub App key could not be loaded; check the key path and PEM format")
@@ -59,7 +61,11 @@ func runDoctorCLI(args []string, out, stderr io.Writer) int {
 		}
 	}
 	if *jsonMode {
-		return runDoctorJSON(cfg, *configOnly, *modelOnly, *forgeOnly, *repo, out, stderr, tokenSource)
+		return runDoctorJSON(cfg, *configOnly, *modelOnly, *forgeOnly, *localOnly, *repo, out, stderr, tokenSource)
+	}
+	if *localOnly {
+		fmt.Fprintln(out, "OK config: YAML loaded; credentials not used")
+		return runDoctorLocal(cfg, out, stderr)
 	}
 	fmt.Fprintln(out, "OK config: YAML and local credentials loaded")
 	if *configOnly {
@@ -117,7 +123,7 @@ type doctorReport struct {
 	Checks []doctorCheck `json:"checks"`
 }
 
-func runDoctorJSON(cfg config.Config, configOnly, modelOnly, forgeOnly bool, repo string, out, stderr io.Writer, tokenSource func(context.Context) (string, error)) int {
+func runDoctorJSON(cfg config.Config, configOnly, modelOnly, forgeOnly, localOnly bool, repo string, out, stderr io.Writer, tokenSource func(context.Context) (string, error)) int {
 	report := doctorReport{Status: "ok"}
 	add := func(name, status, message string) {
 		report.Checks = append(report.Checks, doctorCheck{Name: name, Status: status, Message: message})
@@ -127,7 +133,16 @@ func runDoctorJSON(cfg config.Config, configOnly, modelOnly, forgeOnly bool, rep
 	}
 	add("config", "ok", "YAML and local credentials loaded")
 	code := 0
-	if modelOnly {
+	if localOnly {
+		report.Checks[0].Message = "local configuration loaded"
+		report.Checks = append(report.Checks, doctorLocalChecks(cfg)[1:]...)
+		for _, check := range report.Checks {
+			if check.Status == "failed" {
+				report.Status = "failed"
+				code = 1
+			}
+		}
+	} else if modelOnly {
 		var modelOutput bytes.Buffer
 		if err := doctorModel(doctorHTTPClient(), cfg, &modelOutput); err != nil {
 			add("model", "failed", err.Error())
@@ -184,6 +199,44 @@ func runDoctorJSON(cfg config.Config, configOnly, modelOnly, forgeOnly bool, rep
 		return 1
 	}
 	return code
+}
+
+func runDoctorLocal(cfg config.Config, out, stderr io.Writer) int {
+	checks := doctorLocalChecks(cfg)
+	code := 0
+	for _, check := range checks {
+		fmt.Fprintf(out, "%s %s: %s\n", strings.ToUpper(check.Status), check.Name, check.Message)
+		if check.Status == "failed" {
+			code = 1
+		}
+	}
+	if code != 0 {
+		fmt.Fprintln(stderr, "doctor: local readiness checks failed")
+	}
+	return code
+}
+
+func doctorLocalChecks(cfg config.Config) []doctorCheck {
+	checks := []doctorCheck{{Name: "config", Status: "ok", Message: "local configuration loaded"}}
+	dir, err := os.Open(cfg.DataDir)
+	if err != nil {
+		checks = append(checks, doctorCheck{Name: "data_dir", Status: "failed", Message: "configured data directory is missing or unreadable"})
+	} else {
+		_, readErr := dir.Readdirnames(1)
+		_ = dir.Close()
+		if readErr != nil && !errors.Is(readErr, io.EOF) {
+			checks = append(checks, doctorCheck{Name: "data_dir", Status: "failed", Message: "configured data directory is unreadable"})
+		} else {
+			checks = append(checks, doctorCheck{Name: "data_dir", Status: "ok", Message: "directory exists and can be read"})
+		}
+	}
+	loaded, err := skills.LoadSelected(cfg.AgentSkillsDir, cfg.AgentDefaultSkills)
+	if err != nil {
+		checks = append(checks, doctorCheck{Name: "skills", Status: "failed", Message: "one or more configured skills are unavailable"})
+	} else {
+		checks = append(checks, doctorCheck{Name: "skills", Status: "ok", Message: fmt.Sprintf("%d configured skills available", len(loaded))})
+	}
+	return checks
 }
 
 func doctorHTTPClient() *http.Client {

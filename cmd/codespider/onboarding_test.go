@@ -10,6 +10,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/Eresus-Security-OSS/CodeSpider/internal/config"
 )
 
 func TestDoctorChecksEndpointsWithoutPosting(t *testing.T) {
@@ -77,6 +79,47 @@ func TestDoctorModelOnlyDoesNotNeedForgeSelection(t *testing.T) {
 	var out, stderr bytes.Buffer
 	if code := runDoctorCLI([]string{"-f", cfg, "-model-only"}, &out, &stderr); code != 0 || modelCalls != 1 || !strings.Contains(out.String(), "OK model:") {
 		t.Fatalf("exit=%d calls=%d out=%s err=%s", code, modelCalls, out.String(), stderr.String())
+	}
+}
+
+func TestDoctorLocalOnlyChecksDataAndSkillsOffline(t *testing.T) {
+	root := t.TempDir()
+	dataDir := filepath.Join(root, "state")
+	skillsDir := filepath.Join(root, "skills")
+	if err := os.MkdirAll(dataDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(skillsDir, "security"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(skillsDir, "security", "SKILL.md"), []byte("# Security\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg := filepath.Join(root, "codespider.yaml")
+	content := fmt.Sprintf("gitea:\n  base_url: https://forge.invalid\n  token: unused\nllm:\n  base_url: https://model.invalid/v1\nagent:\n  skills_dir: %s\n  default_skills: [security]\ndata_dir: %s\n", skillsDir, dataDir)
+	if err := os.WriteFile(cfg, []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var out, stderr bytes.Buffer
+	if code := runDoctorCLI([]string{"-f", cfg, "-local-only", "-json"}, &out, &stderr); code != 0 {
+		t.Fatalf("exit=%d report=%s stderr=%s", code, out.String(), stderr.String())
+	}
+	var report doctorReport
+	if err := json.Unmarshal(out.Bytes(), &report); err != nil || report.Status != "ok" {
+		t.Fatalf("unexpected report %s (%v)", out.String(), err)
+	}
+	if !strings.Contains(out.String(), "directory exists and can be read") || !strings.Contains(out.String(), "1 configured skills available") {
+		t.Fatalf("missing local readiness results: %s", out.String())
+	}
+}
+
+func TestDoctorLocalOnlyRedactsUnavailablePaths(t *testing.T) {
+	cfg := config.Default()
+	cfg.DataDir = filepath.Join(t.TempDir(), "private-data")
+	cfg.AgentSkillsDir = filepath.Join(t.TempDir(), "private-skills")
+	var out, stderr bytes.Buffer
+	if code := runDoctorLocal(cfg, &out, &stderr); code != 1 || strings.Contains(out.String(), cfg.DataDir) || strings.Contains(out.String(), cfg.AgentSkillsDir) {
+		t.Fatalf("exit=%d out=%s err=%s", code, out.String(), stderr.String())
 	}
 }
 
