@@ -206,6 +206,37 @@ func TestBuildHTTPHandlerRoutesGitHubWebhook(t *testing.T) {
 	}
 }
 
+func TestSessionLoginBodyLimit(t *testing.T) {
+	const adminToken = "top-admin-secret"
+	const maxBody = 4096
+
+	makeBody := func(size int) string {
+		body := `{"token":"top-admin-secret"}`
+		return body + strings.Repeat(" ", size-len(body))
+	}
+
+	for _, tt := range []struct {
+		name       string
+		size       int
+		wantStatus int
+	}{
+		{name: "exact limit", size: maxBody, wantStatus: http.StatusOK},
+		{name: "over limit", size: maxBody + 1, wantStatus: http.StatusRequestEntityTooLarge},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodPost, "/api/session", strings.NewReader(makeBody(tt.size)))
+			rec := httptest.NewRecorder()
+			handleSessionLogin(rec, req, adminToken)
+			if rec.Code != tt.wantStatus {
+				t.Fatalf("login status = %d, want %d", rec.Code, tt.wantStatus)
+			}
+			if tt.wantStatus == http.StatusOK && len(rec.Result().Cookies()) == 0 {
+				t.Fatal("expected successful login to set a session cookie")
+			}
+		})
+	}
+}
+
 func TestSessionCookieAdminAuthAndMemoryAPI(t *testing.T) {
 	cfg := config.Default()
 	cfg.AdminToken = "top-admin-secret"
