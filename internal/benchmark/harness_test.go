@@ -1,11 +1,53 @@
 package benchmark
 
 import (
+	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/Eresus-Security-OSS/CodeSpider/internal/evidence"
 )
+
+func TestLoadJSONLDecodeErrorHasPhysicalLineContext(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "cases.jsonl")
+	const fixtureBody = `{"id":"fixture-body-must-not-leak",}`
+
+	if err := os.WriteFile(path, []byte("\n# ignored\n"+fixtureBody+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	_, err := LoadJSONL(path)
+	if err == nil {
+		t.Fatal("expected LoadJSONL to reject invalid JSON")
+	}
+	if !strings.Contains(err.Error(), path+":3:") {
+		t.Fatalf("expected physical line context %q:3, got %v", path, err)
+	}
+	if strings.Contains(err.Error(), fixtureBody) {
+		t.Fatalf("error includes fixture contents: %v", err)
+	}
+}
+
+func TestLoadJSONLScannerErrorHasPhysicalLineContext(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "cases.jsonl")
+	fixtureBody := strings.Repeat("x", 4*1024*1024+1)
+
+	if err := os.WriteFile(path, []byte("\n# ignored\n"+fixtureBody), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	_, err := LoadJSONL(path)
+	if err == nil {
+		t.Fatal("expected scanner to reject overlong line")
+	}
+	if !strings.Contains(err.Error(), path+":3:") {
+		t.Fatalf("expected physical line context %q:3, got %v", path, err)
+	}
+	if strings.Contains(err.Error(), fixtureBody) {
+		t.Fatalf("error includes fixture contents: %v", err)
+	}
+}
 
 func TestRunOfflineBenchmarkSuite(t *testing.T) {
 	path := filepath.Join("..", "..", "testdata", "benchmarks", "local_suite.jsonl")
