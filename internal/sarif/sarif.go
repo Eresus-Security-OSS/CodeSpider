@@ -3,6 +3,7 @@ package sarif
 
 import (
 	"encoding/json"
+	"net/url"
 
 	"github.com/Eresus-Security-OSS/CodeSpider/internal/evidence"
 	"github.com/Eresus-Security-OSS/CodeSpider/internal/security"
@@ -76,21 +77,27 @@ func Marshal(findings []evidence.Finding, secrets []security.Finding) ([]byte, e
 			start = 1
 		}
 		res := result{
-			RuleID:  ruleID,
-			Level:   sarifLevel(f.Severity),
-			Message: message{Text: f.Body},
-			Locations: []location{{
-				PhysicalLocation: physicalLocation{
-					ArtifactLocation: artifactLocation{URI: f.Path},
-					Region:           &region{StartLine: start, EndLine: f.EndLine},
-				},
-			}},
+			RuleID:     ruleID,
+			Level:      sarifLevel(f.Severity),
+			Message:    message{Text: f.Body},
 			Properties: map[string]any{
 				"evidenceState":   f.State,
 				"evidence":        f.Evidence,
 				"counterEvidence": f.CounterEvidence,
 				"limitations":     f.Limitations,
 			},
+		}
+		if f.Path != "" {
+			end := f.EndLine
+			if end < start {
+				end = 0
+			}
+			res.Locations = []location{{
+				PhysicalLocation: physicalLocation{
+					ArtifactLocation: artifactLocation{URI: artifactURI(f.Path)},
+					Region:           &region{StartLine: start, EndLine: end},
+				},
+			}}
 		}
 		if f.Fingerprint != "" {
 			res.PartialFingerprints = map[string]string{"codespider/v1": f.Fingerprint}
@@ -103,22 +110,25 @@ func Marshal(findings []evidence.Finding, secrets []security.Finding) ([]byte, e
 		if line <= 0 {
 			line = 1
 		}
-		results = append(results, result{
+		res := result{
 			RuleID:  "CS-SECRET-001",
 			Level:   "error",
 			Message: message{Text: s.Kind + " (" + s.MaskedPreview + ") detected in commit history"},
-			Locations: []location{{
-				PhysicalLocation: physicalLocation{
-					ArtifactLocation: artifactLocation{URI: s.File},
-					Region:           &region{StartLine: line},
-				},
-			}},
 			Properties: map[string]any{
 				"evidenceState": evidence.StateStaticallySupported,
 				"inHistoryOnly": s.InHistoryOnly,
 				"commitSHA":     s.CommitSHA,
 			},
-		})
+		}
+		if s.File != "" {
+			res.Locations = []location{{
+				PhysicalLocation: physicalLocation{
+					ArtifactLocation: artifactLocation{URI: artifactURI(s.File)},
+					Region:           &region{StartLine: line},
+				},
+			}}
+		}
+		results = append(results, res)
 	}
 
 	doc := logDoc{
@@ -135,6 +145,10 @@ func Marshal(findings []evidence.Finding, secrets []security.Finding) ([]byte, e
 		}},
 	}
 	return json.MarshalIndent(doc, "", "  ")
+}
+
+func artifactURI(path string) string {
+	return (&url.URL{Path: path}).String()
 }
 
 func sarifLevel(sev string) string {
