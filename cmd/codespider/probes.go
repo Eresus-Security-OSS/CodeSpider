@@ -25,9 +25,9 @@ func (d *daemonLifecycle) readyz(w http.ResponseWriter, _ *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
 	if !d.ready.Load() {
 		w.WriteHeader(http.StatusServiceUnavailable)
-		_, _ = w.Write([]byte(`{"ready":false}`))
+		_, _ = w.Write([]byte(`{"ready":false,"state":"starting_or_draining"}`))
 		return
 	}
 	w.WriteHeader(http.StatusOK)
-	_, _ = w.Write([]byte(`{"ready":true}`))
+	_, _ = w.Write([]byte(`{"ready":true,"state":"ready"}`))
 }

@@ -181,7 +181,9 @@ func TestBuildHTTPHandlerRoutesGitHubWebhook(t *testing.T) {
 	if n, err := pool.RestoreReviewQueue(cfg.DataDir, forgeAPIURL(cfg)); n != 0 || err != nil {
 		t.Fatalf("restore of empty queue: count=%d err=%v", n, err)
 	}
-	handler := buildHTTPHandler(cfg, pool, st, mc, events.NewBroker(10), mem, audit.NewLogger(t.TempDir()), nil, nil, nil)
+	lifecycle := &daemonLifecycle{}
+	lifecycle.setReady(true)
+	handler := buildHTTPHandler(cfg, pool, st, mc, events.NewBroker(10), mem, audit.NewLogger(t.TempDir()), nil, nil, nil, lifecycle)
 	payload := []byte(`{"action":"opened","number":4,"repository":{"id":1,"full_name":"acme/api","clone_url":"https://github.com/acme/api.git"},"sender":{"login":"alice","type":"User"},"pull_request":{"number":4,"title":"Change","user":{"login":"alice","type":"User"},"base":{"ref":"main","repo":{"id":1,"full_name":"acme/api","clone_url":"https://github.com/acme/api.git"}},"head":{"ref":"topic","sha":"deadbeef","repo":{"id":1,"full_name":"acme/api","clone_url":"https://github.com/acme/api.git"}}}}`)
 	mac := hmac.New(sha256.New, []byte(cfg.GitHubWebhookSecret))
 	deliver := func(body []byte) *httptest.ResponseRecorder {
@@ -308,7 +310,9 @@ func TestSessionCookieAdminAuthAndMemoryAPI(t *testing.T) {
 	}
 	mc := metrics.NewCollector()
 	pool := worker.NewPool(worker.Config{Workers: 1, Store: st, Metrics: mc, Memory: mem})
-	handler := buildHTTPHandler(cfg, pool, st, mc, events.NewBroker(10), mem, audit.NewLogger(t.TempDir()), nil, nil, nil)
+	lifecycle := &daemonLifecycle{}
+	lifecycle.setReady(true)
+	handler := buildHTTPHandler(cfg, pool, st, mc, events.NewBroker(10), mem, audit.NewLogger(t.TempDir()), nil, nil, nil, lifecycle)
 
 	// /status requires admin token (query string ?token= must NOT work)
 	rec := httptest.NewRecorder()

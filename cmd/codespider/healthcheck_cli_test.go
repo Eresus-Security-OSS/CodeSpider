@@ -6,6 +6,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 )
 
 func TestRunHealthcheckCLIStatusAndRedirectHandling(t *testing.T) {
@@ -93,6 +94,19 @@ func TestRunHealthcheckCLIRejectsPositionalArgsWithoutRequest(t *testing.T) {
 		t.Fatalf("requests=%d, want 0", got)
 	}
 }
+func TestHealthcheckTimeoutBoundsRequest(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		time.Sleep(40 * time.Millisecond)
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer srv.Close()
+	var stdout, stderr strings.Builder
+	code := runHealthcheckCLIWithWriters([]string{"-addr", srv.URL, "-timeout", "5ms", "-json"}, &stdout, &stderr)
+	if code != 1 || !strings.Contains(stdout.String(), `"error":"transport error"`) {
+		t.Fatalf("timeout result: code=%d stdout=%q", code, stdout.String())
+	}
+}
+
 func TestHealthcheckTimeoutValidation(t *testing.T) {
 	for _, timeout := range []string{"0s", "-1s", "5m1s"} {
 		if code := runHealthcheckCLI([]string{"-timeout", timeout}); code != 2 {

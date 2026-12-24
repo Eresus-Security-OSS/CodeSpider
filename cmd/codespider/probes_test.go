@@ -19,10 +19,10 @@ func TestDaemonLifecycleProbes(t *testing.T) {
 			t.Fatalf("%s: status=%d body=%q cache=%q", path, rec.Code, rec.Body.String(), rec.Header().Get("Cache-Control"))
 		}
 	}
-	check("/readyz", http.StatusServiceUnavailable, `{"ready":false}`)
+	check("/readyz", http.StatusServiceUnavailable, `{"ready":false,"state":"starting_or_draining"}`)
 	check("/healthz", http.StatusOK, "ok")
 	lifecycle.setReady(true)
-	check("/readyz", http.StatusOK, `{"ready":true}`)
+	check("/readyz", http.StatusOK, `{"ready":true,"state":"ready"}`)
 	lifecycle.setReady(false)
-	check("/readyz", http.StatusServiceUnavailable, `{"ready":false}`)
+	check("/readyz", http.StatusServiceUnavailable, `{"ready":false,"state":"starting_or_draining"}`)
 }
