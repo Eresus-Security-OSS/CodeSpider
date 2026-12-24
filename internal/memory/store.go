@@ -125,8 +125,22 @@ func (s *Store) RecordFeedback(authorized bool, rec FeedbackRecord) error {
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.state.Feedback[feedbackKey(rec.Repo, rec.Fingerprint)] = rec
-	return s.saveLocked()
+	key := feedbackKey(rec.Repo, rec.Fingerprint)
+	if s.path == "" {
+		s.state.Feedback[key] = rec
+		return nil
+	}
+	next := s.state
+	next.Feedback = make(map[string]FeedbackRecord, len(s.state.Feedback)+1)
+	for existingKey, existing := range s.state.Feedback {
+		next.Feedback[existingKey] = existing
+	}
+	next.Feedback[key] = rec
+	if err := s.saveSnapshotLocked(next); err != nil {
+		return err
+	}
+	s.state = next
+	return nil
 }
 
 // UpsertRule adds or versions an approved policy rule; requires authorized=true.
@@ -359,10 +373,14 @@ func feedbackKey(repo, fp string) string {
 }
 
 func (s *Store) saveLocked() error {
+	return s.saveSnapshotLocked(s.state)
+}
+
+func (s *Store) saveSnapshotLocked(snapshot Snapshot) error {
 	if s.path == "" {
 		return nil
 	}
-	raw, err := json.MarshalIndent(s.state, "", "  ")
+	raw, err := json.MarshalIndent(snapshot, "", "  ")
 	if err != nil {
 		return err
 	}

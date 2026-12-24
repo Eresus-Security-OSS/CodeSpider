@@ -10,6 +10,25 @@ import (
 	"github.com/Eresus-Security-OSS/CodeSpider/internal/evidence"
 )
 
+func TestRecordFeedbackSaveFailureLeavesStateUnchanged(t *testing.T) {
+	st, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	st.path = t.TempDir() + "/missing/memory.json"
+
+	if err := st.RecordFeedback(false, FeedbackRecord{Fingerprint: "denied", Status: "accepted"}); !errors.Is(err, ErrUnauthorizedMemoryMutation) {
+		t.Fatalf("unauthorized feedback error = %v", err)
+	}
+	err = st.RecordFeedback(true, FeedbackRecord{Fingerprint: "new-finding", Status: "accepted"})
+	if err == nil {
+		t.Fatal("RecordFeedback succeeded with an unavailable parent directory")
+	}
+	if got := st.Export().Feedback; len(got) != 0 {
+		t.Fatalf("feedback changed after failed save: %#v", got)
+	}
+}
+
 func TestWriteSnapshotFailurePreservesExistingTarget(t *testing.T) {
 	dir := t.TempDir()
 	target := dir + "/memory.json"
