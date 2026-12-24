@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"flag"
 	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"strconv"
@@ -248,29 +249,60 @@ func runBenchCLI(args []string) int {
 }
 
 func runHealthcheckCLI(args []string) int {
+	return runHealthcheckCLIWithWriters(args, io.Discard, io.Discard)
+}
+
+func runHealthcheckCLIWithWriters(args []string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("healthcheck", flag.ContinueOnError)
+	fs.SetOutput(stderr)
 	addr := fs.String("addr", "http://127.0.0.1:8080/healthz", "Healthcheck URL")
+	verbose := fs.Bool("verbose", false, "Print a concise result to stderr")
+	jsonOut := fs.Bool("json", false, "Print a machine-readable result to stdout")
+	timeout := fs.Duration("timeout", 3*time.Second, "Request timeout (must be >0 and <=5m)")
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
-	if fs.NArg() != 0 {
+	if fs.NArg() != 0 || *timeout <= 0 || *timeout > 5*time.Minute {
 		return 2
 	}
 	client := &http.Client{
-		Timeout: 3 * time.Second,
+		Timeout: *timeout,
 		CheckRedirect: func(_ *http.Request, _ []*http.Request) error {
 			return http.ErrUseLastResponse
 		},
 	}
 	resp, err := client.Get(*addr)
+	status := 0
+	reason := ""
 	if err != nil {
-		return 1
+		reason = "transport error"
+	} else {
+		defer resp.Body.Close()
+		status = resp.StatusCode
+		if status < http.StatusOK || status >= http.StatusMultipleChoices {
+			reason = "unhealthy HTTP status"
+		}
 	}
-	defer resp.Body.Close()
-	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
-		return 1
+	ok := reason == ""
+	if *jsonOut {
+		_ = json.NewEncoder(stdout).Encode(struct {
+			OK     bool   `json:"ok"`
+			Status int    `json:"status,omitempty"`
+			Error  string `json:"error,omitempty"`
+		}{OK: ok, Status: status, Error: reason})
+	} else if *verbose {
+		if ok {
+			fmt.Fprintf(stderr, "healthcheck: healthy (HTTP %d)\\n", status)
+		} else if status != 0 {
+			fmt.Fprintf(stderr, "healthcheck: unhealthy (HTTP %d)\\n", status)
+		} else {
+			fmt.Fprintln(stderr, "healthcheck: unhealthy (transport error)")
+		}
 	}
-	return 0
+	if ok {
+		return 0
+	}
+	return 1
 }
 
 func parseReviewTarget(repoFlag string, prFlag int64, positional []string) (owner, repo string, prNum int64, err error) {
