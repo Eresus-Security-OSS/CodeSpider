@@ -420,9 +420,13 @@ func handleSessionLogin(w http.ResponseWriter, r *http.Request, adminToken strin
 		_ = json.NewEncoder(w).Encode(map[string]any{"authenticated": true, "auth_required": false})
 		return
 	}
-	body, err := io.ReadAll(io.LimitReader(r.Body, 4096))
+	body, err := io.ReadAll(io.LimitReader(r.Body, 4097))
 	if err != nil {
 		http.Error(w, "bad request", http.StatusBadRequest)
+		return
+	}
+	if len(body) > 4096 {
+		http.Error(w, "request body too large", http.StatusRequestEntityTooLarge)
 		return
 	}
 	var req struct {
