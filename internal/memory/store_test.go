@@ -50,11 +50,28 @@ func TestMemoryAuthorizationFilteringIncidentsAndSimulation(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
+	for _, rule := range []PolicyRule{
+		{ID: "R-3", Repo: "acme/api", Instruction: "Third rule"},
+		{ID: "R-2", Repo: "acme/api", Instruction: "Second rule"},
+		{ID: "R-OTHER", Repo: "other/repo", Instruction: "Other repository rule"},
+	} {
+		if err := st.UpsertRule(true, rule); err != nil {
+			t.Fatal(err)
+		}
+	}
 	if err := st.RecordIncident(true, IncidentRecord{
 		ID:         "INC-42",
 		Repo:       "acme/api",
 		PathPrefix: "internal/billing/",
 		Summary:    "Deadlock during retry storm in 2026-09",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.RecordIncident(true, IncidentRecord{
+		ID:         "INC-43",
+		Repo:       "acme/api",
+		PathPrefix: "internal/billing/",
+		Summary:    "Follow-up incident",
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -69,8 +86,22 @@ func TestMemoryAuthorizationFilteringIncidentsAndSimulation(t *testing.T) {
 	}
 
 	ctxText := st.RelevantContext("acme/api", []string{"internal/billing/pay.go"})
-	if !strings.Contains(ctxText, "INC-42") || !strings.Contains(ctxText, "R-1") || strings.Contains(ctxText, "R-EXP") {
+	if !strings.Contains(ctxText, "INC-42") || !strings.Contains(ctxText, "R-1") || strings.Contains(ctxText, "R-EXP") || strings.Contains(ctxText, "R-OTHER") {
 		t.Fatalf("unexpected memory context:\n%s", ctxText)
+	}
+	ruleOrder := []string{"R-1", "R-2", "R-3"}
+	lastRuleIndex := -1
+	for _, id := range ruleOrder {
+		ruleIndex := strings.Index(ctxText, "["+id+" v")
+		if ruleIndex <= lastRuleIndex {
+			t.Fatalf("rules not rendered in ID order: %s\n%s", ruleOrder, ctxText)
+		}
+		lastRuleIndex = ruleIndex
+	}
+	firstIncidentIndex := strings.Index(ctxText, "[INC-42 @")
+	secondIncidentIndex := strings.Index(ctxText, "[INC-43 @")
+	if firstIncidentIndex < 0 || secondIncidentIndex <= firstIncidentIndex {
+		t.Fatalf("incidents not rendered in insertion order:\n%s", ctxText)
 	}
 
 	sim := SimulatePolicy(PolicyRule{Pattern: "billing", Severity: "suppress"}, findings)
@@ -87,7 +118,7 @@ func TestMemoryAuthorizationFilteringIncidentsAndSimulation(t *testing.T) {
 	if err != nil || !removed {
 		t.Fatalf("expected Delete(INC-42) to succeed, removed=%v err=%v", removed, err)
 	}
-	if len(st.Export().Incidents) != 0 {
-		t.Fatalf("expected 0 incidents after delete, got %d", len(st.Export().Incidents))
+	if got := st.Export().Incidents; len(got) != 1 || got[0].ID != "INC-43" {
+		t.Fatalf("delete did not preserve the other incident: %+v", got)
 	}
 }
