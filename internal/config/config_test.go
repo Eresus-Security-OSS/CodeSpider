@@ -344,6 +344,29 @@ func TestStrictConfigUnknownKeyDiagnostics(t *testing.T) {
 	}
 }
 
+func TestStrictConfigDuplicateKeys(t *testing.T) {
+	for _, content := range []string{
+		"gitea:\n  base_url: https://gitea.example.com\n  token: alpha-secret\n  token: omega-secret\n",
+		"gitea:\n  base_url: https://gitea.example.com\n  token: token\n  skip_draft_prs: false\nforge:\n  skip_draft_prs: true\n",
+		"server:\n  listen_addr: :8080\nlisten_addr: :9090\ngitea:\n  base_url: https://gitea.example.com\n  token: token\n",
+	} {
+		path := filepath.Join(t.TempDir(), "duplicate.yaml")
+		if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := LoadFromFile(path); err != nil {
+			t.Fatalf("default load rejected duplicate for compatibility: %v", err)
+		}
+		_, err := LoadStrictFromFile(path)
+		if err == nil || !strings.Contains(err.Error(), "duplicate configuration key") || !strings.Contains(err.Error(), "line ") {
+			t.Fatalf("strict load did not reject duplicate: %v", err)
+		}
+		if strings.Contains(err.Error(), "alpha-secret") || strings.Contains(err.Error(), "omega-secret") {
+			t.Fatalf("duplicate diagnostic exposed values: %v", err)
+		}
+	}
+}
+
 func TestStrictConfigUnknownSection(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "unknown-section.yaml")
 	content := "gitea:\n  base_url: https://gitea.example.com\n  token: token\nobservability:\n  endpoint: https://telemetry.example.com\n"

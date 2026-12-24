@@ -259,6 +259,7 @@ func parseYAMLMode(content string, cfg *Config, strict bool) error {
 	giteaReposCleared := false
 	githubReposCleared := false
 	crossRepoCleared := false
+	seenFields := make(map[string]int)
 
 	for lineNo, rawLine := range lines {
 		cleaned := stripComment(rawLine)
@@ -349,6 +350,13 @@ func parseYAMLMode(content string, cfg *Config, strict bool) error {
 		if strict && !knownConfigField(fullKey) {
 			return fmt.Errorf("line %d (%s): unknown configuration key", lineNo+1, fullKey)
 		}
+		if strict {
+			canonical := canonicalConfigField(fullKey)
+			if firstLine, exists := seenFields[canonical]; exists {
+				return fmt.Errorf("line %d (%s): duplicate configuration key (first set on line %d)", lineNo+1, fullKey, firstLine)
+			}
+			seenFields[canonical] = lineNo + 1
+		}
 
 		if val == "" {
 			switch fullKey {
@@ -413,6 +421,33 @@ func knownConfigField(key string) bool {
 		return true
 	default:
 		return false
+	}
+}
+
+func canonicalConfigField(key string) string {
+	switch key {
+	case "listen_addr":
+		return "server.listen_addr"
+	case "admin_token":
+		return "server.admin_token"
+	case "data_dir":
+		return "daemon.data_dir"
+	case "workers":
+		return "daemon.workers"
+	case "log_level":
+		return "daemon.log_level"
+	case "github.base_url":
+		return "github.api_url"
+	case "forge.skip_draft_prs", "gitea.skip_draft_prs":
+		return "skip_draft_prs"
+	case "forge.ignore_bot_prs", "gitea.ignore_bot_prs":
+		return "ignore_bot_prs"
+	case "forge.sticky_summary", "gitea.sticky_summary":
+		return "sticky_summary"
+	case "forge.require_collaborator_for_fix", "gitea.require_collaborator_for_fix":
+		return "require_collaborator_for_fix"
+	default:
+		return key
 	}
 }
 
