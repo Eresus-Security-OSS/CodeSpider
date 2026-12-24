@@ -14,11 +14,11 @@ import (
 )
 
 type sseTestWriter struct {
-	header   http.Header
-	body     bytes.Buffer
-	mu       sync.Mutex
-	flush    func(int)
-	flushes  int
+	header  http.Header
+	body    bytes.Buffer
+	mu      sync.Mutex
+	flush   func(int)
+	flushes int
 }
 
 func newSSETestWriter(flush func(int)) *sseTestWriter {
@@ -51,6 +51,24 @@ func (w *sseTestWriter) String() string {
 	return w.body.String()
 }
 
+func TestServeSSEWritesInjectedKeepalive(t *testing.T) {
+	broker := events.NewBroker(1)
+	ctx, cancel := context.WithCancel(context.Background())
+	writer := newSSETestWriter(func(flush int) {
+		if flush == 2 {
+			cancel()
+		}
+	})
+	heartbeats := make(chan time.Time, 1)
+	heartbeats <- time.Unix(1, 0)
+	req := httptest.NewRequest("GET", "/events", nil).WithContext(ctx)
+
+	serveSSEWithHeartbeat(writer, req, broker, heartbeats)
+
+	if got := writer.String(); !strings.Contains(got, ": keep-alive\n\n") {
+		t.Fatalf("keepalive comment missing from stream: %q", got)
+	}
+}
 func TestServeSSEDeliversEventPublishedDuringInitialFlush(t *testing.T) {
 	broker := events.NewBroker(10)
 	broker.Publish(events.Event{Type: "existing", Message: "replayed"})

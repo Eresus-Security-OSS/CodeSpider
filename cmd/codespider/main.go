@@ -551,6 +551,12 @@ func requireAdminToken(adminToken string, next http.HandlerFunc) http.HandlerFun
 }
 
 func serveSSE(w http.ResponseWriter, r *http.Request, broker *events.Broker) {
+	ticker := time.NewTicker(15 * time.Second)
+	defer ticker.Stop()
+	serveSSEWithHeartbeat(w, r, broker, ticker.C)
+}
+
+func serveSSEWithHeartbeat(w http.ResponseWriter, r *http.Request, broker *events.Broker, heartbeats <-chan time.Time) {
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-cache")
 	w.Header().Set("Connection", "keep-alive")
@@ -586,6 +592,9 @@ func serveSSE(w http.ResponseWriter, r *http.Request, broker *events.Broker) {
 		select {
 		case <-r.Context().Done():
 			return
+		case <-heartbeats:
+			_, _ = io.WriteString(w, ": keep-alive\n\n")
+			flusher.Flush()
 		case ev, open := <-ch:
 			if !open {
 				return
