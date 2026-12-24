@@ -116,6 +116,41 @@ daemon:
 	}
 }
 
+func TestLLMTimeoutConfig(t *testing.T) {
+	tests := []struct {
+		name      string
+		value     string
+		want      time.Duration
+		wantError bool
+	}{
+		{name: "zero rejected", value: "0", wantError: true},
+		{name: "negative rejected", value: "-1", wantError: true},
+		{name: "ordinary timeout", value: "120", want: 120 * time.Second},
+		{name: "maximum representable timeout", value: "9223372036", want: 9223372036 * time.Second},
+		{name: "duration overflow rejected", value: "9223372037", wantError: true},
+		{name: "integer overflow rejected", value: "9223372036854775808", wantError: true},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := Default()
+			err := parseYAML("llm:\n  timeout_seconds: "+tc.value+"\n", &cfg)
+			if tc.wantError {
+				if err == nil || !strings.Contains(err.Error(), "llm.timeout_seconds") {
+					t.Fatalf("expected llm.timeout_seconds error, got %v", err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("parse timeout: %v", err)
+			}
+			if cfg.LLMTimeout != tc.want {
+				t.Fatalf("LLMTimeout = %s, want %s", cfg.LLMTimeout, tc.want)
+			}
+		})
+	}
+}
+
 func TestReconcileIntervalConfig(t *testing.T) {
 	tests := []struct {
 		name      string
