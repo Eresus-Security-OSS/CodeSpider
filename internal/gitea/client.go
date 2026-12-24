@@ -51,12 +51,22 @@ func (c *Client) GetPullRequest(ctx context.Context, owner, repo string, number 
 
 // ListOpenPullRequests lists open pull requests for a repository.
 func (c *Client) ListOpenPullRequests(ctx context.Context, owner, repo string) ([]PullRequest, error) {
-	path := fmt.Sprintf("/api/v1/repos/%s/%s/pulls?state=open&limit=50", url.PathEscape(owner), url.PathEscape(repo))
-	var prs []PullRequest
-	if err := c.doJSON(ctx, http.MethodGet, path, nil, &prs); err != nil {
-		return nil, err
+	const pageSize, maxPages = 50, 20
+
+	path := fmt.Sprintf("/api/v1/repos/%s/%s/pulls?state=open&limit=%d", url.PathEscape(owner), url.PathEscape(repo), pageSize)
+	all := make([]PullRequest, 0, pageSize)
+	for page := 1; page <= maxPages; page++ {
+		pagePath := fmt.Sprintf("%s&page=%d", path, page)
+		var batch []PullRequest
+		if err := c.doJSON(ctx, http.MethodGet, pagePath, nil, &batch); err != nil {
+			return nil, err
+		}
+		all = append(all, batch...)
+		if len(batch) < pageSize {
+			break
+		}
 	}
-	return prs, nil
+	return all, nil
 }
 
 // GetPullRequestDiff fetches the raw unified diff of a pull request.
