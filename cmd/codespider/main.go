@@ -656,9 +656,13 @@ func handleMemoryAPI(w http.ResponseWriter, r *http.Request, mem *memory.Store) 
 	case http.MethodGet:
 		_ = json.NewEncoder(w).Encode(mem.Export())
 	case http.MethodPost:
-		body, err := io.ReadAll(io.LimitReader(r.Body, 256*1024))
+		body, err := io.ReadAll(io.LimitReader(r.Body, 256*1024+1))
 		if err != nil {
 			http.Error(w, "bad request", http.StatusBadRequest)
+			return
+		}
+		if len(body) > 256*1024 {
+			http.Error(w, "request body too large", http.StatusRequestEntityTooLarge)
 			return
 		}
 		var req struct {
@@ -726,9 +730,13 @@ func handleMemorySimulate(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
-	body, err := io.ReadAll(io.LimitReader(r.Body, 512*1024))
+	body, err := io.ReadAll(io.LimitReader(r.Body, 512*1024+1))
 	if err != nil {
 		http.Error(w, "bad request", http.StatusBadRequest)
+		return
+	}
+	if len(body) > 512*1024 {
+		http.Error(w, "request body too large", http.StatusRequestEntityTooLarge)
 		return
 	}
 	var req struct {

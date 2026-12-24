@@ -23,6 +23,62 @@ import (
 	"github.com/Eresus-Security-OSS/CodeSpider/internal/worker"
 )
 
+func TestMemoryRequestBodyLimits(t *testing.T) {
+	const (
+		memoryLimit   = 256 * 1024
+		simulateLimit = 512 * 1024
+	)
+	store, err := memory.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	tests := []struct {
+		name   string
+		limit  int
+		handler func(http.ResponseWriter, *http.Request)
+		valid  []byte
+	}{
+		{
+			name: "memory",
+			limit: memoryLimit,
+			handler: func(w http.ResponseWriter, r *http.Request) {
+				handleMemoryAPI(w, r, store)
+			},
+			valid: []byte(`{"kind":"rule","rule":{"id":"limit-rule","instruction":"x"}}`),
+		},
+		{
+			name: "simulate",
+			limit: simulateLimit,
+			handler: handleMemorySimulate,
+			valid: []byte(`{"rule":{"pattern":"x"}}`),
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			oversized := append(bytes.Repeat([]byte(" "), tt.limit), tt.valid...)
+			req := httptest.NewRequest(http.MethodPost, "/api/memory", bytes.NewReader(oversized))
+			rec := httptest.NewRecorder()
+			tt.handler(rec, req)
+			if rec.Code != http.StatusRequestEntityTooLarge {
+				t.Fatalf("oversized body status = %d, want %d", rec.Code, http.StatusRequestEntityTooLarge)
+			}
+
+			withinLimit := append(bytes.Repeat([]byte(" "), tt.limit-len(tt.valid)), tt.valid...)
+			req = httptest.NewRequest(http.MethodPost, "/api/memory", bytes.NewReader(withinLimit))
+			rec = httptest.NewRecorder()
+			tt.handler(rec, req)
+			want := http.StatusOK
+			if tt.name == "memory" {
+				want = http.StatusCreated
+			}
+			if rec.Code != want {
+				t.Fatalf("within-limit body status = %d, want %d (%s)", rec.Code, want, rec.Body.String())
+			}
+		})
+	}
+}
+
 func TestHTTPEndpoints(t *testing.T) {
 	cfg := config.Default()
 	cfg.LLMModel = "gpt-5"
