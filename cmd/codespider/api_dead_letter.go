@@ -4,11 +4,14 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
+	"mime"
 	"net/http"
 	"os"
 	"strings"
 	"time"
 
+	"github.com/Eresus-Security-OSS/CodeSpider/internal/gitea"
 	"github.com/Eresus-Security-OSS/CodeSpider/internal/worker"
 )
 
@@ -34,7 +37,8 @@ func RegisterDeadLetterAPI(mux *http.ServeMux, adminToken string, pool *worker.P
 			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 			return
 		}
-		if r.Header.Get("Content-Type") != "application/json" && !strings.HasPrefix(r.Header.Get("Content-Type"), "application/json;") {
+		mediaType, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
+		if err != nil || !strings.EqualFold(mediaType, "application/json") {
 			http.Error(w, "application/json required", http.StatusUnsupportedMediaType)
 			return
 		}
@@ -45,13 +49,22 @@ func RegisterDeadLetterAPI(mux *http.ServeMux, adminToken string, pool *worker.P
 			HeadSHA  string `json:"head_sha"`
 		}
 		dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096))
-		if err := dec.Decode(&req); err != nil || strings.TrimSpace(req.Owner) == "" || strings.TrimSpace(req.Repo) == "" || req.PRNumber <= 0 || strings.TrimSpace(req.HeadSHA) == "" {
+		if err := dec.Decode(&req); err != nil {
+			writeDeadLetterDecodeError(w, err)
+			return
+		}
+		var trailing any
+		if err := dec.Decode(&trailing); err != io.EOF {
+			writeDeadLetterDecodeError(w, err)
+			return
+		}
+		if strings.TrimSpace(req.Owner) == "" || strings.TrimSpace(req.Repo) == "" || req.PRNumber <= 0 || strings.TrimSpace(req.HeadSHA) == "" {
 			http.Error(w, "invalid dead letter identifier", http.StatusBadRequest)
 			return
 		}
 		ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
 		defer cancel()
-		err := pool.RequeueDeadLetter(ctx, req.Owner, req.Repo, req.PRNumber, req.HeadSHA)
+		err = pool.RequeueDeadLetter(ctx, req.Owner, req.Repo, req.PRNumber, req.HeadSHA)
 		switch {
 		case err == nil:
 			w.WriteHeader(http.StatusAccepted)
@@ -61,8 +74,20 @@ func RegisterDeadLetterAPI(mux *http.ServeMux, adminToken string, pool *worker.P
 			http.Error(w, "dead letter is not eligible for replay", http.StatusConflict)
 		case errors.Is(err, os.ErrNotExist):
 			http.Error(w, "dead letter not found", http.StatusNotFound)
+		case errors.Is(err, gitea.ErrReviewQueueFull), errors.Is(err, gitea.ErrReviewQueueStorage):
+			w.Header().Set("Retry-After", "30")
+			http.Error(w, "dead letter replay temporarily unavailable", http.StatusServiceUnavailable)
 		default:
 			http.Error(w, "dead letter replay failed", http.StatusBadGateway)
 		}
 	}))
+}
+
+func writeDeadLetterDecodeError(w http.ResponseWriter, err error) {
+	var maxBytesErr *http.MaxBytesError
+	if errors.As(err, &maxBytesErr) {
+		http.Error(w, "dead letter request too large", http.StatusRequestEntityTooLarge)
+		return
+	}
+	http.Error(w, "invalid dead letter identifier", http.StatusBadRequest)
 }
