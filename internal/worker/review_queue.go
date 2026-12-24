@@ -43,6 +43,12 @@ type reviewSpool struct {
 // RestoreReviewQueue opens the disk queue and restores unfinished automatic reviews.
 // Call once before starting workers or accepting requests.
 func (p *Pool) RestoreReviewQueue(dataDir, forgeURL string) (int, error) {
+	if p.forge == nil {
+		return 0, errors.New("cannot restore review queue without a forge provider")
+	}
+	if p.spool != nil {
+		return 0, errors.New("review queue is already initialized")
+	}
 	scope := sha256.Sum256([]byte(p.forge.Name() + "\x00" + forgeURL))
 	dir := filepath.Join(dataDir, "review-queue", fmt.Sprintf("%x", scope))
 	spool, restored, err := openReviewSpool(dir)
