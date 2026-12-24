@@ -4,6 +4,7 @@ package lang
 
 import (
 	"context"
+	"fmt"
 	"path/filepath"
 	"strings"
 )
@@ -163,10 +164,16 @@ func (r *Registry) AnalyzeFiles(ctx context.Context, rootDir string, relPaths []
 		grouped[langName] = append(grouped[langName], filepath.ToSlash(p))
 	}
 	var all []FileAnalysis
-	for langName, files := range grouped {
+	for _, analyzer := range r.analyzers {
+		langName := analyzer.Language()
+		files, ok := grouped[langName]
+		if !ok {
+			continue
+		}
+		delete(grouped, langName)
 		res, err := byLang[langName].AnalyzeFiles(ctx, rootDir, files)
 		if err != nil {
-			return all, err
+			return all, fmt.Errorf("%s analyzer: %w", langName, err)
 		}
 		all = append(all, res...)
 	}
