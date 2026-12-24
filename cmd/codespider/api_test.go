@@ -134,6 +134,46 @@ func TestReviewsAPICombinesLifecycleFilters(t *testing.T) {
 	}
 }
 
+func TestReviewsAPIHistoryExportsAreBoundedAndSafe(t *testing.T) {
+	reviews, err := store.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, record := range []store.RunRecord{
+		{PRKey: "team/api#12", HeadSHA: "sha-12", Reason: "=HYPERLINK(\\\"x\\\")", Status: "failed"},
+		{PRKey: "team/api#13", HeadSHA: "sha-13", Reason: "ordinary", Status: "success"},
+	} {
+		if err := reviews.RecordRun(record); err != nil {
+			t.Fatal(err)
+		}
+	}
+	mux := http.NewServeMux()
+	registerOperationsAPI(mux, "test-token", apiDeps{store: reviews})
+	for _, tc := range []struct {
+		format string
+		query  string
+		needle string
+	}{
+		{format: "csv", query: "?status=failed&limit=1&format=csv", needle: "'=HYPERLINK"},
+		{format: "ndjson", query: "?status=success&limit=1&format=ndjson", needle: `"head_sha":"sha-13"`},
+	} {
+		req := httptest.NewRequest(http.MethodGet, "/api/reviews"+tc.query, nil)
+		req.Header.Set("Authorization", "Bearer test-token")
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), tc.needle) {
+			t.Fatalf("format=%s status=%d body=%q missing=%q", tc.format, rec.Code, rec.Body.String(), tc.needle)
+		}
+		if (tc.format == "ndjson" && strings.Contains(rec.Body.String(), "sha-12")) ||
+			(tc.format == "csv" && strings.Contains(rec.Body.String(), "sha-13")) {
+			t.Fatalf("format=%s escaped the filtered bounded page: %q", tc.format, rec.Body.String())
+		}
+		if rec.Header().Get("Content-Disposition") == "" {
+			t.Fatalf("format=%s missing attachment header", tc.format)
+		}
+	}
+}
+
 func TestHandleDryRunRejectsOversizedRequests(t *testing.T) {
 	for _, tc := range []struct {
 		name string

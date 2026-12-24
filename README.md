@@ -294,7 +294,6 @@ When enabled, the agent can use:
 - [Gitea Setup Guide](docs/gitea-setup.md)
 - [GitHub Setup Guide](docs/github-provider.md)
 - [Configuration Reference](docs/configuration.md)
-- [Configuration Reference](docs/configuration.md)
 - [Review History API](docs/review-history-api.md)
 
 ## Development
