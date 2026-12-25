@@ -1090,8 +1090,10 @@ func (p *Pool) runJob(parentCtx context.Context, workerID int, t gitea.ReviewTri
 		})
 	}
 
+	changedPaths := repoconfig.ExtractChangedPaths(diff)
+	t.ChangedPaths = changedPaths
 	t.RepoInstructions = repoCfg.Instructions
-	if pathInstr := repoCfg.InstructionsForPaths(repoconfig.ExtractChangedPaths(diff)); pathInstr != "" {
+	if pathInstr := repoCfg.InstructionsForPaths(changedPaths); pathInstr != "" {
 		t.RepoInstructions = strings.TrimSpace(t.RepoInstructions + "\n\n" + pathInstr)
 	}
 	if len(t.RepoSkills) == 0 {
@@ -1118,7 +1120,6 @@ func (p *Pool) runJob(parentCtx context.Context, workerID int, t gitea.ReviewTri
 
 	var stages []StageMetric
 	detStart := time.Now()
-	changedPaths := repoconfig.ExtractChangedPaths(diff)
 	detReport := p.analysis.Run(analysis.Input{
 		RepoSlug:      t.Owner + "/" + t.Repo,
 		PRNumber:      t.PRNumber,

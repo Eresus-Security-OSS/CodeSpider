@@ -245,16 +245,23 @@ func (r *Runner) Run(ctx context.Context, trigger gitea.ReviewTrigger, reg *tool
 }
 
 func (r *Runner) resolveSkills(trigger gitea.ReviewTrigger, opts Options) []skills.Skill {
+	selected := opts.Skills
 	if len(trigger.RepoSkills) > 0 && opts.SkillsDir != "" {
 		loaded, err := skills.LoadSelected(opts.SkillsDir, trigger.RepoSkills)
-		if err == nil && len(loaded) > 0 {
-			return loaded
-		}
 		if err != nil {
 			opts.Logger.Warn("failed to load repo-configured skills, falling back to defaults", "skills", trigger.RepoSkills, "err", err)
+		} else if len(loaded) > 0 {
+			selected = loaded
 		}
 	}
-	return opts.Skills
+	if trigger.Kind == "pr_review" && trigger.Command == "" {
+		matched, err := skills.SelectForPaths(opts.SkillsDir, selected, trigger.ChangedPaths)
+		if err != nil {
+			opts.Logger.Warn("failed to load path-matched skills, keeping selected skills", "err", err)
+		}
+		return matched
+	}
+	return selected
 }
 
 func (r *Runner) buildSystemPrompt(trigger gitea.ReviewTrigger, opts Options) string {

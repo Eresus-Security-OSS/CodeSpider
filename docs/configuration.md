@@ -58,7 +58,7 @@ are also used for HTTPS git operations.
 | `agent.job_timeout_seconds` | `300` | No | Wall-clock budget for one PR review job, 30 to 7200. Raise it for slow self-hosted models; it is separate from `llm.timeout_seconds`, which only bounds a single LLM request. |
 | `agent.max_tokens_per_run` | `32000` | No | Token budget cap per PR run |
 | `agent.skills_dir` | `./skills` | No | Directory containing `<skill>/SKILL.md` folders |
-| `agent.default_skills` | `[security, code-quality, testing]` | No | List of skills loaded (`security`, `code-quality`, `testing`, `performance`, `concurrency`, `chaos-resilience`) |
+| `agent.default_skills` | `[security, code-quality, testing]` | No | Named review playbooks to start with. Automatic PR reviews also add playbooks matching changed paths. |
 | `agent.enable_write` | `false` | No | Enables `write_file`, `edit_file`, and `commit_and_push` tools |
 | `agent.adversarial_security` | `true` | No | Enables Blue-Team verification pass to refute false-positive inline findings before submission |
 | `agent.enable_proof_of_bug` | `false` | No | Enables isolated `run_proof_test` (`go test -race`) verification inside PR worktrees |
@@ -93,6 +93,23 @@ Prometheus `codespider_webhooks_total` distinguishes `queue_full` from
 `queue_storage_error`. `/status` reports their combined count as
 `metrics.webhooks_deferred`, plus `queue_oldest_age_seconds` and
 `queue_disk_errors`.
+
+### Review playbooks
+
+The default `security`, `code-quality`, and `testing` playbooks guide ordinary
+reviews. A repository's trusted `review.skills` list can replace that starting
+set. CodeSpider then adds playbooks matching files in the filtered diff for
+automatic PR reviews. This loads `api-contracts` for OpenAPI and protocol
+schemas, `migrations-db` for SQL or migration paths, and `iac-supply-chain` for
+container, deployment, workflow, or dependency files. To use `performance`,
+`concurrency`, `chaos-resilience`, or `redteam-adversarial`, select them by name.
+
+For a custom playbook in `agent.skills_dir`, `paths` is an optional
+case-insensitive list. A glob without `/` matches the filename at any depth
+(`*.sql`); a glob with `/` matches the repo-relative path (`api/*.proto`).
+A literal directory ending in `/` matches descendants under those whole path
+components (`migrations/`). Without `paths`, select the playbook by name.
+Recommended tools in skill metadata do not grant any tool permissions.
 
 ### Queue recovery
 
