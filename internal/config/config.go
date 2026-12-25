@@ -140,6 +140,15 @@ func ResolvePath(flagPath string) string {
 
 // LoadFromFile reads YAML configuration from path and validates required fields.
 func LoadFromFile(path string) (Config, error) {
+	return loadFromFile(path, false)
+}
+
+// LoadStrictFromFile reads and validates YAML configuration, rejecting unknown or malformed entries.
+func LoadStrictFromFile(path string) (Config, error) {
+	return loadFromFile(path, true)
+}
+
+func loadFromFile(path string, strict bool) (Config, error) {
 	f, err := os.Open(path)
 	if err != nil {
 		return Config{}, fmt.Errorf("read config %s: %w", path, err)
@@ -155,7 +164,7 @@ func LoadFromFile(path string) (Config, error) {
 	}
 
 	cfg := Default()
-	if err := parseYAML(string(raw), &cfg); err != nil {
+	if err := parseYAMLMode(string(raw), &cfg, strict); err != nil {
 		return Config{}, fmt.Errorf("parse config %s: %w", path, err)
 	}
 
@@ -239,6 +248,10 @@ func (c Config) Validate() error {
 }
 
 func parseYAML(content string, cfg *Config) error {
+	return parseYAMLMode(content, cfg, false)
+}
+
+func parseYAMLMode(content string, cfg *Config, strict bool) error {
 	lines := strings.Split(content, "\n")
 	section := ""
 	inListKey := ""
@@ -246,6 +259,10 @@ func parseYAML(content string, cfg *Config) error {
 	giteaReposCleared := false
 	githubReposCleared := false
 	crossRepoCleared := false
+	var seenFields map[string]int
+	if strict {
+		seenFields = make(map[string]int)
+	}
 
 	for lineNo, rawLine := range lines {
 		cleaned := stripComment(rawLine)
@@ -319,6 +336,9 @@ func parseYAML(content string, cfg *Config) error {
 
 		// Top-level section header (indent == 0, empty value)
 		if indent == 0 && val == "" {
+			if strict && !knownConfigSection(key) {
+				return fmt.Errorf("line %d (%s): unknown configuration section", lineNo+1, key)
+			}
 			section = key
 			continue
 		}
@@ -330,8 +350,21 @@ func parseYAML(content string, cfg *Config) error {
 		if section != "" {
 			fullKey = section + "." + key
 		}
+		if strict && !knownConfigField(fullKey) {
+			return fmt.Errorf("line %d (%s): unknown configuration key", lineNo+1, fullKey)
+		}
+		if strict {
+			canonical := canonicalConfigField(fullKey)
+			if firstLine, exists := seenFields[canonical]; exists {
+				return fmt.Errorf("line %d (%s): duplicate configuration key (first set on line %d)", lineNo+1, fullKey, firstLine)
+			}
+			seenFields[canonical] = lineNo + 1
+		}
 
 		if val == "" {
+			if strict && !isListConfigField(fullKey) {
+				return fmt.Errorf("line %d (%s): empty scalar is not allowed", lineNo+1, fullKey)
+			}
 			switch fullKey {
 			case "agent.default_skills":
 				inListKey = fullKey
@@ -364,11 +397,133 @@ func parseYAML(content string, cfg *Config) error {
 			continue
 		}
 
+		if strict && isListConfigField(fullKey) {
+			if len(val) < 2 || val[0] != '[' || val[len(val)-1] != ']' {
+				return fmt.Errorf("line %d (%s): expected a list, use inline brackets or block items", lineNo+1, fullKey)
+			}
+			if unquoteAndExpand(val) == "" {
+				return fmt.Errorf("line %d (%s): empty scalar is not allowed", lineNo+1, fullKey)
+			}
+		} else if strict && strings.HasPrefix(val, "[") {
+			return fmt.Errorf("line %d (%s): expected a scalar", lineNo+1, fullKey)
+		}
+		if strict && unquoteAndExpand(val) == "" {
+			return fmt.Errorf("line %d (%s): empty scalar is not allowed", lineNo+1, fullKey)
+		}
+		if strict {
+			if err := validateStrictScalar(val); err != nil {
+				return fmt.Errorf("line %d (%s): %w", lineNo+1, fullKey, err)
+			}
+		}
 		if err := applyField(fullKey, val, cfg); err != nil {
 			return fmt.Errorf("line %d (%s): %w", lineNo+1, fullKey, err)
 		}
 	}
 	return nil
+}
+
+func knownConfigSection(section string) bool {
+	switch section {
+	case "server", "forge", "gitea", "github", "llm", "agent", "sandbox", "ops", "alert", "daemon":
+		return true
+	default:
+		return false
+	}
+}
+
+func knownConfigField(key string) bool {
+	switch key {
+	case "forge.provider", "forge.repos", "forge.skip_draft_prs", "forge.ignore_bot_prs", "forge.sticky_summary", "forge.require_collaborator_for_fix",
+		"server.listen_addr", "listen_addr", "server.admin_token", "admin_token",
+		"gitea.base_url", "gitea.token", "gitea.webhook_secret", "gitea.bot_username", "gitea.repos", "gitea.allow_unsigned_webhooks", "gitea.allow_same_owner_cross_repo", "gitea.cross_repo_allowlist", "gitea.skip_draft_prs", "gitea.ignore_bot_prs", "gitea.sticky_summary", "gitea.require_collaborator_for_fix",
+		"github.api_url", "github.base_url", "github.token", "github.app_id", "github.installation_id", "github.app_private_key_path", "github.webhook_secret", "github.bot_username", "github.repos",
+		"llm.base_url", "llm.api_key", "llm.model", "llm.fast_model", "llm.timeout_seconds", "llm.max_retries", "llm.reasoning_effort",
+		"agent.job_timeout_seconds", "agent.max_steps", "agent.max_tokens_per_run", "agent.skills_dir", "agent.default_skills", "agent.enable_write", "agent.adversarial_security", "agent.enable_proof_of_bug",
+		"sandbox.mode", "sandbox.runtime", "sandbox.image", "sandbox.require_image_digest",
+		"ops.telemetry_file", "ops.allow_llm_telemetry_sharing", "alert.webhook_url", "alert.ops_interval_seconds", "alert.ops_queue_age_seconds", "alert.ops_upstream_streak",
+		"daemon.data_dir", "daemon.workers", "workers", "daemon.repo_concurrency", "daemon.daily_review_tokens", "daemon.daily_review_seconds", "daemon.queue_size", "daemon.reconcile_interval_seconds", "daemon.update_check_hours", "daemon.log_level", "log_level":
+		return true
+	default:
+		return false
+	}
+}
+
+func validateStrictScalar(raw string) error {
+	value := strings.TrimSpace(raw)
+	if strings.HasPrefix(value, "[") {
+		if len(value) < 2 || value[len(value)-1] != ']' {
+			return errors.New("invalid inline list")
+		}
+		for _, item := range strings.Split(value[1:len(value)-1], ",") {
+			if err := validateQuotedScalar(strings.TrimSpace(item)); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	return validateQuotedScalar(value)
+}
+
+func validateQuotedScalar(value string) error {
+	if value == "" || (value[0] != '"' && value[0] != '\'') {
+		return nil
+	}
+	quote := value[0]
+	escaped := false
+	for i := 1; i < len(value); i++ {
+		if quote == '"' && value[i] == '\\' && !escaped {
+			escaped = true
+			continue
+		}
+		if value[i] == quote && !escaped {
+			if quote == '\'' && i+1 < len(value) && value[i+1] == '\'' {
+				i++
+				continue
+			}
+			if i != len(value)-1 {
+				return errors.New("trailing content after quoted scalar")
+			}
+			return nil
+		}
+		escaped = false
+	}
+	return errors.New("unterminated quoted scalar")
+}
+
+func isListConfigField(key string) bool {
+	switch key {
+	case "forge.repos", "gitea.repos", "github.repos", "gitea.cross_repo_allowlist", "agent.default_skills":
+		return true
+	default:
+		return false
+	}
+}
+
+func canonicalConfigField(key string) string {
+	switch key {
+	case "listen_addr":
+		return "server.listen_addr"
+	case "admin_token":
+		return "server.admin_token"
+	case "data_dir":
+		return "daemon.data_dir"
+	case "workers":
+		return "daemon.workers"
+	case "log_level":
+		return "daemon.log_level"
+	case "github.base_url":
+		return "github.api_url"
+	case "forge.skip_draft_prs", "gitea.skip_draft_prs":
+		return "skip_draft_prs"
+	case "forge.ignore_bot_prs", "gitea.ignore_bot_prs":
+		return "ignore_bot_prs"
+	case "forge.sticky_summary", "gitea.sticky_summary":
+		return "sticky_summary"
+	case "forge.require_collaborator_for_fix", "gitea.require_collaborator_for_fix":
+		return "require_collaborator_for_fix"
+	default:
+		return key
+	}
 }
 
 func applyField(fullKey, rawVal string, cfg *Config) error {

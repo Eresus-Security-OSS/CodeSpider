@@ -72,10 +72,15 @@ func main() {
 	}
 
 	configFlag := flag.String("f", "", "Path to codespider.yaml config file (overrides CODESPIDER_CONFIG_PATH)")
+	strictConfig := flag.Bool("strict-config", false, "Reject unknown and malformed configuration entries")
 	flag.Parse()
 
 	cfgPath := config.ResolvePath(*configFlag)
-	cfg, err := config.LoadFromFile(cfgPath)
+	loadConfig := config.LoadFromFile
+	if *strictConfig {
+		loadConfig = config.LoadStrictFromFile
+	}
+	cfg, err := loadConfig(cfgPath)
 	if err != nil {
 		slog.Error("configuration error", "path", cfgPath, "err", err)
 		os.Exit(1)
@@ -224,7 +229,7 @@ func main() {
 			case <-ctx.Done():
 				return
 			case <-sighupCh:
-				newCfg, loadErr := config.LoadFromFile(cfgPath)
+				newCfg, loadErr := loadConfig(cfgPath)
 				if loadErr != nil {
 					logger.Warn("SIGHUP config reload failed, keeping existing config", "err", loadErr)
 					auditLog.Log(audit.Event{Action: "config_reload", Decision: "deny", Reason: loadErr.Error()})

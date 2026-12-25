@@ -2,6 +2,15 @@
 
 CodeSpider is configured via a YAML file (see [`codespider.example.yaml`](../codespider.example.yaml)).
 
+The daemon accepts `--strict-config` to opt into stricter validation. Strict
+mode is preserved during SIGHUP reloads; without the flag, legacy-compatible
+loading remains unchanged. The same behavior is available to Go callers through
+`config.LoadStrictFromFile(path)`. It reports unknown sections and keys with
+their source line and field name, without echoing configured values. Strict mode
+also rejects empty scalar assignments, scalar/list type mismatches, and malformed
+quoted scalars or trailing content; inline lists use brackets, while block lists
+remain supported.
+
 Config file resolution order:
 1. `-f <path>` CLI flag (`./codespider -f /etc/codespider/codespider.yaml`)
 2. `CODESPIDER_CONFIG_PATH` environment variable

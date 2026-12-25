@@ -326,6 +326,141 @@ func TestResolvePathPrecedence(t *testing.T) {
 	}
 }
 
+func TestStrictConfigUnknownKeyDiagnostics(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "unknown.yaml")
+	content := "gitea:\n  base_url: https://gitea.example.com\n  token: token\n  webhook_secert: do-not-print-this-secret\n"
+	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := LoadFromFile(path); err != nil {
+		t.Fatalf("default loader changed compatibility: %v", err)
+	}
+	_, err := LoadStrictFromFile(path)
+	if err == nil || !strings.Contains(err.Error(), "line 4 (gitea.webhook_secert)") {
+		t.Fatalf("strict loader missing field location: %v", err)
+	}
+	if strings.Contains(err.Error(), "do-not-print-this-secret") {
+		t.Fatalf("strict error exposed config value: %v", err)
+	}
+}
+
+func TestStrictConfigQuotedScalarValidation(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		value string
+		want  string
+	}{
+		{"trailing content", `"https://gitea.example.com" unexpected`, "trailing content"},
+		{"unterminated double quote", `"https://gitea.example.com`, "unterminated quoted scalar"},
+		{"unterminated single quote", `'https://gitea.example.com`, "unterminated quoted scalar"},
+		{"list trailing content", `[acme/api] junk`, "expected a list"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			content := "gitea:\n  base_url: " + tc.value + "\n  token: token\n"
+			if tc.name == "list trailing content" {
+				content = "gitea:\n  base_url: https://gitea.example.com\n  token: token\n  repos: " + tc.value + "\n"
+			}
+			path := filepath.Join(t.TempDir(), "quoted.yaml")
+			if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			_, err := LoadStrictFromFile(path)
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("strict loader accepted malformed scalar: %v", err)
+			}
+		})
+	}
+	path := filepath.Join(t.TempDir(), "compat.yaml")
+	if err := os.WriteFile(path, []byte("gitea:\n  base_url: \"https://gitea.example.com\" unexpected\n  token: token\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := LoadFromFile(path); err != nil {
+		t.Fatalf("default loader compatibility changed: %v", err)
+	}
+}
+
+func TestStrictConfigScalarAndListTypes(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		content string
+		want    string
+	}{
+		{"empty scalar", "gitea:\n  base_url:\n", "gitea.base_url"},
+		{"quoted empty scalar", "gitea:\n  base_url: \"\"\n", "gitea.base_url"},
+		{"list as scalar", "gitea:\n  base_url: https://gitea.example.com\n  token: token\n  repos: acme/api\n", "gitea.repos"},
+		{"scalar as list", "gitea:\n  base_url: [https://gitea.example.com]\n  token: token\n", "gitea.base_url"},
+		{"known empty key", "gitea:\n  base_url: https://gitea.example.com\n  token: token\n  webhook_secret:\n", "gitea.webhook_secret"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := Default()
+			err := parseYAMLMode(tc.content, &cfg, true)
+			if err == nil || !strings.Contains(err.Error(), tc.want) || !strings.Contains(err.Error(), "line ") {
+				t.Fatalf("strict parser did not reject invalid type: %v", err)
+			}
+		})
+	}
+	for _, content := range []string{
+		"gitea:\n  base_url: https://gitea.example.com\n  token: token\n  repos: [acme/api, acme/web]\n",
+		"gitea:\n  base_url: https://gitea.example.com\n  token: token\n  repos:\n    - acme/api\n    - acme/web\n",
+	} {
+		cfg := Default()
+		if err := parseYAMLMode(content, &cfg, true); err != nil {
+			t.Fatalf("strict parser rejected valid list form: %v", err)
+		}
+	}
+}
+
+func TestStrictConfigDuplicateKeys(t *testing.T) {
+	for _, content := range []string{
+		"gitea:\n  base_url: https://gitea.example.com\n  token: alpha-secret\n  token: omega-secret\n",
+		"gitea:\n  base_url: https://gitea.example.com\n  token: token\n  skip_draft_prs: false\nforge:\n  skip_draft_prs: true\n",
+		"server:\n  listen_addr: :8080\nlisten_addr: :9090\ngitea:\n  base_url: https://gitea.example.com\n  token: token\n",
+	} {
+		path := filepath.Join(t.TempDir(), "duplicate.yaml")
+		if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := LoadFromFile(path); err != nil {
+			t.Fatalf("default load rejected duplicate for compatibility: %v", err)
+		}
+		_, err := LoadStrictFromFile(path)
+		if err == nil || !strings.Contains(err.Error(), "duplicate configuration key") || !strings.Contains(err.Error(), "line ") {
+			t.Fatalf("strict load did not reject duplicate: %v", err)
+		}
+		if strings.Contains(err.Error(), "alpha-secret") || strings.Contains(err.Error(), "omega-secret") {
+			t.Fatalf("duplicate diagnostic exposed values: %v", err)
+		}
+	}
+}
+
+func TestStrictConfigUnknownSection(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "unknown-section.yaml")
+	content := "gitea:\n  base_url: https://gitea.example.com\n  token: token\nobservability:\n  endpoint: https://telemetry.example.com\n"
+	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_, err := LoadStrictFromFile(path)
+	if err == nil || !strings.Contains(err.Error(), "line 4 (observability): unknown configuration section") {
+		t.Fatalf("strict loader did not identify unknown section: %v", err)
+	}
+}
+
+func TestLoadStrictFromFileValidConfig(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "strict.yaml")
+	content := "gitea:\n  base_url: https://gitea.example.com\n  token: ${TEST_STRICT_TOKEN}\n"
+	t.Setenv("TEST_STRICT_TOKEN", "strict-secret")
+	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := LoadStrictFromFile(path)
+	if err != nil {
+		t.Fatalf("strict load rejected valid config: %v", err)
+	}
+	if cfg.GiteaToken != "strict-secret" {
+		t.Fatalf("strict load did not preserve env expansion")
+	}
+}
+
 func TestLoadFromFileValidationError(t *testing.T) {
 	cfgPath := filepath.Join(t.TempDir(), "bad.yaml")
 	if err := os.WriteFile(cfgPath, []byte("server:\n  listen_addr: \":8080\"\n"), 0o644); err != nil {
