@@ -13,6 +13,27 @@ import (
 	"time"
 )
 
+func TestHealthcheckUsageExitAndDiagnostics(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		args []string
+		code int
+		want string
+	}{
+		{"help", []string{"-h"}, 0, "Usage of healthcheck:"},
+		{"positional", []string{"ignored"}, 2, "use -addr"},
+		{"invalid timeout", []string{"-timeout", "0s"}, 2, "-timeout must be greater than zero"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var stdout, stderr bytes.Buffer
+			got := runHealthcheckCLIWithWriters(tc.args, &stdout, &stderr)
+			if got != tc.code || stdout.Len() != 0 || !strings.Contains(stderr.String(), tc.want) {
+				t.Fatalf("exit=%d stdout=%q stderr=%q", got, stdout.String(), stderr.String())
+			}
+		})
+	}
+}
+
 func TestRunHealthcheckCLIStatusAndRedirectHandling(t *testing.T) {
 	var redirectTargetReached atomic.Bool
 	mux := http.NewServeMux()
