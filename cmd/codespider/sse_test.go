@@ -62,6 +62,7 @@ type deadlineSSEWriter struct {
 	err       error
 	deadlines []time.Time
 	flushErr  error
+	flushedAt []time.Time
 }
 
 func (w *deadlineSSEWriter) SetWriteDeadline(deadline time.Time) error {
@@ -71,6 +72,7 @@ func (w *deadlineSSEWriter) SetWriteDeadline(deadline time.Time) error {
 }
 
 func (w *deadlineSSEWriter) FlushError() error {
+	w.flushedAt = append(w.flushedAt, w.deadline)
 	return w.flushErr
 }
 
@@ -132,6 +134,22 @@ func TestServeSSEPRKeyFilterCoversReplayAndLive(t *testing.T) {
 	}
 }
 
+func TestServeSSESnapshotFlushesOnlyUnderDeadline(t *testing.T) {
+	broker := events.NewBroker(1)
+	broker.Publish(events.Event{PRKey: "repo#7", Type: "snapshot"})
+	for _, url := range []string{"/events?once=1", "/events?once=1&pr_key=other"} {
+		writer := &deadlineSSEWriter{sseTestWriter: newSSETestWriter(nil)}
+		req := httptest.NewRequest(http.MethodGet, url, nil)
+		serveSSEWithHeartbeat(writer, req, broker, nil)
+		if len(writer.deadlines) != 2 || writer.deadlines[0].IsZero() || !writer.deadlines[1].IsZero() {
+			t.Fatalf("%s: expected one bounded flush, got deadlines %v", url, writer.deadlines)
+		}
+		if writer.flushes != 0 {
+			t.Fatalf("%s: unexpected unbounded flush: %d", url, writer.flushes)
+		}
+	}
+}
+
 func TestServeSSEOncePRKeyFilterIsExact(t *testing.T) {
 	broker := events.NewBroker(3)
 	broker.Publish(events.Event{PRKey: "repo#7", Type: "match"})
@@ -158,8 +176,8 @@ func TestServeSSEBoundsNetworkWrites(t *testing.T) {
 		writer.deadlines[0].After(time.Now().Add(sseWriteTimeout)) || !writer.deadlines[1].IsZero() {
 		t.Fatalf("frame deadline should be bounded during write/flush and cleared afterwards: %v", writer.deadlines)
 	}
-	if writer.flushes != 1 {
-		t.Fatalf("frame was not flushed under its deadline: flushes=%d", writer.flushes)
+	if len(writer.flushedAt) != 1 || writer.flushedAt[0] != writer.deadlines[0] {
+		t.Fatalf("frame was not flushed under its deadline: %v", writer.flushedAt)
 	}
 	if !strings.Contains(writer.String(), `"type":"snapshot"`) {
 		t.Fatalf("snapshot event not written: %q", writer.String())
