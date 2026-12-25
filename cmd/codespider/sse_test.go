@@ -58,13 +58,20 @@ func (w *sseTestWriter) String() string {
 
 type deadlineSSEWriter struct {
 	*sseTestWriter
-	deadline time.Time
-	err      error
+	deadline  time.Time
+	err       error
+	deadlines []time.Time
+	flushErr  error
 }
 
 func (w *deadlineSSEWriter) SetWriteDeadline(deadline time.Time) error {
 	w.deadline = deadline
+	w.deadlines = append(w.deadlines, deadline)
 	return w.err
+}
+
+func (w *deadlineSSEWriter) FlushError() error {
+	return w.flushErr
 }
 
 func TestServeSSERequiresGETAndDisablesBuffering(t *testing.T) {
@@ -147,11 +154,34 @@ func TestServeSSEBoundsNetworkWrites(t *testing.T) {
 
 	serveSSEWithHeartbeat(writer, req, broker, make(chan time.Time))
 
-	if writer.deadline.Before(time.Now()) || writer.deadline.After(time.Now().Add(sseWriteTimeout)) {
-		t.Fatalf("write deadline not bounded: %v", writer.deadline)
+	if len(writer.deadlines) != 2 || writer.deadlines[0].Before(time.Now()) ||
+		writer.deadlines[0].After(time.Now().Add(sseWriteTimeout)) || !writer.deadlines[1].IsZero() {
+		t.Fatalf("frame deadline should be bounded during write/flush and cleared afterwards: %v", writer.deadlines)
+	}
+	if writer.flushes != 1 {
+		t.Fatalf("frame was not flushed under its deadline: flushes=%d", writer.flushes)
 	}
 	if !strings.Contains(writer.String(), `"type":"snapshot"`) {
 		t.Fatalf("snapshot event not written: %q", writer.String())
+	}
+}
+
+func TestServeSSEStopsAfterFlushFailure(t *testing.T) {
+	broker := events.NewBroker(1)
+	broker.Publish(events.Event{Type: "snapshot", Message: "one"})
+	writer := &deadlineSSEWriter{
+		sseTestWriter: newSSETestWriter(nil),
+		flushErr:      context.Canceled,
+	}
+	req := httptest.NewRequest(http.MethodGet, "/events?once=1", nil)
+
+	serveSSEWithHeartbeat(writer, req, broker, make(chan time.Time))
+
+	if !strings.Contains(writer.String(), `"type":"snapshot"`) {
+		t.Fatalf("frame write missing: %q", writer.String())
+	}
+	if len(writer.deadlines) != 2 || !writer.deadlines[1].IsZero() {
+		t.Fatalf("deadline was not cleared after flush failure: %v", writer.deadlines)
 	}
 }
 
