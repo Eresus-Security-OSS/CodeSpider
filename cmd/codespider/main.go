@@ -601,15 +601,21 @@ func serveSSEWithHeartbeat(w http.ResponseWriter, r *http.Request, broker *event
 	}
 
 	history, ch := broker.SubscribeWithHistory(r.Context())
+	flushed := false
 	for _, ev := range history {
 		if prKey != "" && ev.PRKey != prKey {
 			continue
 		}
-		if b, err := json.Marshal(ev); err == nil && !writeSSEFrame(w, fmt.Sprintf("data: %s\n\n", b)) {
-			return
+		if b, err := json.Marshal(ev); err == nil {
+			if !writeSSEFrame(w, fmt.Sprintf("data: %s\n\n", b)) {
+				return
+			}
+			flushed = true
 		}
 	}
-	flusher.Flush()
+	if !flushed && !writeSSEFrame(w, "") {
+		return
+	}
 	for {
 		select {
 		case <-r.Context().Done():
@@ -618,7 +624,6 @@ func serveSSEWithHeartbeat(w http.ResponseWriter, r *http.Request, broker *event
 			if !writeSSEFrame(w, ": keep-alive\n\n") {
 				return
 			}
-			flusher.Flush()
 		case ev, open := <-ch:
 			if !open {
 				return
@@ -630,7 +635,6 @@ func serveSSEWithHeartbeat(w http.ResponseWriter, r *http.Request, broker *event
 				if !writeSSEFrame(w, fmt.Sprintf("data: %s\n\n", b)) {
 					return
 				}
-				flusher.Flush()
 			}
 		}
 	}
@@ -644,7 +648,18 @@ func writeSSEFrame(w http.ResponseWriter, frame string) bool {
 		return false
 	}
 	n, err := io.WriteString(w, frame)
-	return err == nil && n == len(frame)
+	if err != nil || n != len(frame) {
+		_ = controller.SetWriteDeadline(time.Time{})
+		return false
+	}
+	if err := controller.Flush(); err != nil && !errors.Is(err, http.ErrNotSupported) {
+		_ = controller.SetWriteDeadline(time.Time{})
+		return false
+	}
+	if err := controller.SetWriteDeadline(time.Time{}); err != nil && !errors.Is(err, http.ErrNotSupported) {
+		return false
+	}
+	return true
 }
 
 func handleDryRun(w http.ResponseWriter, r *http.Request, pool *worker.Pool) {
