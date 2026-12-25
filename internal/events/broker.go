@@ -112,7 +112,7 @@ func (b *Broker) SubscribeWithHistory(ctx context.Context) ([]Event, <-chan Even
 
 func (b *Broker) subscribe(ctx context.Context, withHistory bool) ([]Event, <-chan Event) {
 	ch := make(chan Event, 32)
-	if b == nil {
+	if b == nil || ctx.Err() != nil {
 		close(ch)
 		return nil, ch
 	}
@@ -125,12 +125,14 @@ func (b *Broker) subscribe(ctx context.Context, withHistory bool) ([]Event, <-ch
 	b.subscribers[ch] = struct{}{}
 	b.mu.Unlock()
 
-	go func() {
-		<-ctx.Done()
-		b.mu.Lock()
-		delete(b.subscribers, ch)
-		close(ch)
-		b.mu.Unlock()
-	}()
+	if done := ctx.Done(); done != nil {
+		go func() {
+			<-done
+			b.mu.Lock()
+			delete(b.subscribers, ch)
+			close(ch)
+			b.mu.Unlock()
+		}()
+	}
 	return history, ch
 }
