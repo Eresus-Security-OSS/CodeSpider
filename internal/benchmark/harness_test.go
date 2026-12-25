@@ -140,6 +140,49 @@ func TestMaterializeFilesRejectsUnsafeAndAliasedPaths(t *testing.T) {
 	}
 }
 
+func TestMaterializeFilesAllowsDistinctCaseSensitivePaths(t *testing.T) {
+	probe := t.TempDir()
+	first, err := os.OpenFile(filepath.Join(probe, "Case.go"), os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := first.Close(); err != nil {
+		t.Fatal(err)
+	}
+	second, err := os.OpenFile(filepath.Join(probe, "case.go"), os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	caseSensitive := err == nil
+	if second != nil {
+		if err := second.Close(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err != nil && !os.IsExist(err) {
+		t.Fatalf("probe case-sensitive filename behavior: %v", err)
+	}
+
+	files := map[string]string{"Case.go": "package first", "case.go": "package second"}
+	dir, err := materializeFiles(files)
+	if caseSensitive {
+		if err != nil {
+			t.Fatalf("case-sensitive filesystem rejected distinct paths: %v", err)
+		}
+		defer os.RemoveAll(dir)
+		for path, want := range files {
+			got, err := os.ReadFile(filepath.Join(dir, path))
+			if err != nil || string(got) != want {
+				t.Fatalf("materialized %q = %q, %v; want %q", path, got, err, want)
+			}
+		}
+		return
+	}
+	if err == nil || !strings.Contains(err.Error(), "create benchmark file") {
+		t.Fatalf("case-insensitive filesystem error = %v, want exclusive-create collision", err)
+	}
+	if dir != "" {
+		t.Fatalf("materializeFiles returned directory %q on collision", dir)
+	}
+}
+
 func TestRunWithModeRejectsUnsupportedAndMissingPredictor(t *testing.T) {
 	cases := []struct {
 		name      string

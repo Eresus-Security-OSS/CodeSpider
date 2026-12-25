@@ -329,9 +329,19 @@ func materializeFiles(files map[string]string) (string, error) {
 			_ = os.RemoveAll(dir)
 			return "", err
 		}
-		if err := os.WriteFile(dst, []byte(files[rel]), 0o644); err != nil {
+		file, err := os.OpenFile(dst, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
+		if err != nil {
 			_ = os.RemoveAll(dir)
-			return "", err
+			return "", fmt.Errorf("create benchmark file %q: %w", rel, err)
+		}
+		_, writeErr := file.Write([]byte(files[rel]))
+		closeErr := file.Close()
+		if writeErr != nil || closeErr != nil {
+			_ = os.RemoveAll(dir)
+			if writeErr != nil {
+				return "", fmt.Errorf("write benchmark file %q: %w", rel, writeErr)
+			}
+			return "", fmt.Errorf("close benchmark file %q: %w", rel, closeErr)
 		}
 	}
 	return dir, nil
