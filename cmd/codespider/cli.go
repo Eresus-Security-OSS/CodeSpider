@@ -193,10 +193,17 @@ func runBenchCLI(args []string) int {
 	jsonOut := fs.Bool("json", false, "Output benchmark summary as JSON")
 	offline := fs.Bool("offline", true, "Run deterministic offline benchmark")
 	if err := fs.Parse(args); err != nil {
+		if err == flag.ErrHelp {
+			return 0
+		}
+		return 2
+	}
+	if fs.NArg() != 0 {
+		fmt.Fprintln(os.Stderr, "bench: positional arguments are not supported; use -dataset or -split")
 		return 2
 	}
 	if !*offline {
-		fmt.Fprintln(os.Stderr, "live LLM benchmark mode requires --offline=false with configured API harness; use --offline for deterministic baseline")
+		fmt.Fprintln(os.Stderr, "bench: live model evaluation is not supported by this command; use -offline=true")
 		return 2
 	}
 
