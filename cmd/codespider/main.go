@@ -576,27 +576,32 @@ func serveSSEWithHeartbeat(w http.ResponseWriter, r *http.Request, broker *event
 	w.Header().Set("X-Accel-Buffering", "no")
 	w.Header().Set("Connection", "keep-alive")
 
-	flusher, ok := w.(http.Flusher)
-	if !ok {
+	if _, ok := w.(http.Flusher); !ok {
 		http.Error(w, "streaming unsupported", http.StatusInternalServerError)
 		return
 	}
 	if broker == nil {
-		flusher.Flush()
+		writeSSEFrame(w, "")
 		return
 	}
 
 	prKey := r.URL.Query().Get("pr_key")
 	if r.URL.Query().Get("once") == "1" {
+		flushed := false
 		for _, ev := range broker.Recent() {
 			if prKey != "" && ev.PRKey != prKey {
 				continue
 			}
-			if b, err := json.Marshal(ev); err == nil && !writeSSEFrame(w, fmt.Sprintf("data: %s\n\n", b)) {
-				return
+			if b, err := json.Marshal(ev); err == nil {
+				if !writeSSEFrame(w, fmt.Sprintf("data: %s\n\n", b)) {
+					return
+				}
+				flushed = true
 			}
 		}
-		flusher.Flush()
+		if !flushed {
+			writeSSEFrame(w, "")
+		}
 		return
 	}
 
