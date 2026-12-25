@@ -20,6 +20,14 @@ This document records **only directly observed** verification results on this ho
 4. **Split Benchmark Evaluation (95% Wilson CIs, Zero Cross-Split Leakage)**
    - `go run ./cmd/codespider bench --split all` across `testdata/benchmarks/{dev,validation,holdout}.jsonl` (60 cases total, including negative-trap cases for comment guard edits, constant SQL queries, `io.LimitReader`, `defer Close()`, `defer Unlock()`, `defer cancel()`, `defer tx.Rollback()`).
 
+## Daemon Probes and Shutdown
+
+`/healthz` is a liveness probe: it remains HTTP 200 while the process can answer requests. `/readyz` is separate, uses `Cache-Control: no-store`, returns 503 until the listener is bound and after shutdown begins, and exposes only a bounded `ready` boolean plus a coarse lifecycle state.
+
+`codespider healthcheck` stays silent on success or failure by default and returns a nonzero exit status for unhealthy responses. Use `-verbose` for a concise diagnostic on stderr, or `-json` for a machine-readable result on stdout. `-timeout` accepts a positive Go duration up to five minutes; its default is three seconds. Transport details and response bodies are intentionally omitted to avoid leaking endpoint or server data.
+
+On shutdown, CodeSpider withdraws readiness and stops worker-pool admission before graceful HTTP shutdown. Jobs already accepted remain in the persisted queue for recovery on the next start; new webhook work is rejected.
+
 ## Blocked on This Host (Not Production Validated)
 
 | Check | Status | Blocker on Current Host | How to Validate in CI / Staging |
