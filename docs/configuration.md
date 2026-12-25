@@ -208,6 +208,22 @@ Automatic-review gating and pre-merge checks:
 
 Pull requests from a fork are untrusted, so nothing is read from the fork's head for them. The review uses the **base branch** versions of `.codespider.yaml`, `AGENTS.md`, `.gitea/review-instructions.md`, `.codespider/instructions.md` (including `instructions` and `path_instructions`), and `CODEOWNERS` for reviewer assignment, read from the cached mirror. The repository keeps its review rules, while a fork author cannot disable gates, inject prompt instructions, or choose reviewers. If the base branch has none of these files, the fork PR is reviewed with defaults and no extra instructions. The mirror is refreshed on each checkout, so a base-branch change applies from the next review.
 
+## Doctor diagnostics
+
+`codespider doctor` checks the configured forge repository and model endpoint
+without posting or running inference. Use `-json` for one stable JSON object
+with overall status and named check results. `-model-only` avoids repository
+selection, forge credentials, and forge requests; `-forge-only` avoids model
+endpoint validation and model requests. `-local-only` checks that the configured
+`daemon.data_dir` exists and is readable and that every configured
+`agent.default_skills` entry can be loaded from `agent.skills_dir`. Local-only
+does not make network calls or modify files. Failures intentionally omit local
+paths and credential values. Successful read-only checks do not prove write or
+posting permission. The JSON forge check's `permission` is `granted`, `denied`,
+or `unknown`; a failed lookup also reports `unknown`. An omitted forge
+permission is not treated as denial. The report uses generic error messages
+and never includes credential values or local paths.
+
 ## Updating CodeSpider
 
 CodeSpider never replaces its own binary. It ships as a container image (`ghcr.io/eresus-security-oss/codespider`, built on `v*` tags) and from source, so updating means pulling the new image or rebuilding.

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -14,6 +15,7 @@ import (
 	"time"
 
 	"github.com/Eresus-Security-OSS/CodeSpider/internal/config"
+	"github.com/Eresus-Security-OSS/CodeSpider/internal/skills"
 )
 
 func runDoctorCLI(args []string, out, stderr io.Writer) int {
@@ -22,18 +24,28 @@ func runDoctorCLI(args []string, out, stderr io.Writer) int {
 	configPath := fs.String("f", "", "Path to codespider.yaml")
 	repo := fs.String("repo", "", "Repository to check (owner/repo); defaults to the sole configured repository")
 	configOnly := fs.Bool("config-only", false, "Validate local configuration without network requests")
+	modelOnly := fs.Bool("model-only", false, "Check only the configured model endpoint")
+	forgeOnly := fs.Bool("forge-only", false, "Check only the configured forge repository")
+	localOnly := fs.Bool("local-only", false, "Check local data directory and configured skills without network access")
+	jsonMode := fs.Bool("json", false, "Print a stable JSON diagnostic report")
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return 0
 		}
 		return 2
 	}
-	if fs.NArg() != 0 || (*configOnly && *repo != "") {
-		fmt.Fprintln(stderr, "doctor: use -f and either -repo owner/repo or -config-only; no positional arguments")
+	if fs.NArg() != 0 || (*configOnly && (*repo != "" || *modelOnly || *forgeOnly || *localOnly)) || (*modelOnly && (*repo != "" || *forgeOnly || *localOnly)) || (*forgeOnly && *localOnly) {
+		if *jsonMode {
+			return writeDoctorJSONFailure(out, stderr, 2, "arguments", "choose one diagnostic mode; -forge-only may be combined with -repo")
+		}
+		fmt.Fprintln(stderr, "doctor: choose one diagnostic mode; -forge-only may be combined with -repo")
 		return 2
 	}
 	cfg, err := config.LoadFromFile(config.ResolvePath(*configPath))
 	if err != nil {
+		if *jsonMode {
+			return writeDoctorJSONFailure(out, stderr, 1, "config", "could not read or validate YAML configuration")
+		}
 		if errors.Is(err, os.ErrNotExist) {
 			fmt.Fprintln(stderr, "FAIL config: file not found; copy codespider.example.yaml or pass -f")
 		} else {
@@ -42,17 +54,41 @@ func runDoctorCLI(args []string, out, stderr io.Writer) int {
 		return 1
 	}
 	forgeURL, modelURL := forgeAPIURL(cfg), cfg.LLMBaseURL
-	if !doctorValidURL(forgeURL) || !doctorValidURL(modelURL) {
-		fmt.Fprintln(stderr, "FAIL config: forge and model URLs must be HTTP(S) without embedded credentials, query strings, or fragments")
+	if !*modelOnly && !*localOnly && !doctorValidURL(forgeURL) || !*forgeOnly && !*localOnly && !doctorValidURL(modelURL) {
+		if *jsonMode {
+			return writeDoctorJSONFailure(out, stderr, 1, "config", "checked service URL is invalid")
+		}
+		fmt.Fprintln(stderr, "FAIL config: checked service URL must be HTTP(S) without embedded credentials, query strings, or fragments")
 		return 1
 	}
-	_, tokenSource, err := newForgeProvider(cfg)
-	if err != nil {
-		fmt.Fprintln(stderr, "FAIL config: GitHub App key could not be loaded; check the key path and PEM format")
-		return 1
+	var tokenSource func(context.Context) (string, error)
+	if !*modelOnly && !*localOnly {
+		_, tokenSource, err = newForgeProvider(cfg)
+		if err != nil {
+			if *jsonMode {
+				return writeDoctorJSONFailure(out, stderr, 1, "config", "forge credentials could not be loaded")
+			}
+			fmt.Fprintln(stderr, "FAIL config: GitHub App key could not be loaded; check the key path and PEM format")
+			return 1
+		}
+	}
+	if *jsonMode {
+		return runDoctorJSON(cfg, *configOnly, *modelOnly, *forgeOnly, *localOnly, *repo, out, stderr, tokenSource)
+	}
+	if *localOnly {
+		fmt.Fprintln(out, "OK config: YAML loaded; credentials not used")
+		return runDoctorLocal(cfg, out, stderr)
 	}
 	fmt.Fprintln(out, "OK config: YAML and local credentials loaded")
 	if *configOnly {
+		return 0
+	}
+	if *modelOnly {
+		client := doctorHTTPClient()
+		if err := doctorModel(client, cfg, out); err != nil {
+			fmt.Fprintf(stderr, "FAIL model: %v\n", err)
+			return 1
+		}
 		return 0
 	}
 	if *repo == "" {
@@ -69,12 +105,12 @@ func runDoctorCLI(args []string, out, stderr io.Writer) int {
 		return 2
 	}
 
-	client := &http.Client{
-		Timeout:       5 * time.Second,
-		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	client := doctorHTTPClient()
+	_, forgeErr := doctorForge(client, tokenSource, cfg.ForgeProvider, forgeURL, owner, name, out)
+	var modelErr error
+	if !*forgeOnly {
+		modelErr = doctorModel(client, cfg, out)
 	}
-	forgeErr := doctorForge(client, tokenSource, cfg.ForgeProvider, forgeURL, owner, name, out)
-	modelErr := doctorModel(client, cfg, out)
 	if forgeErr != nil {
 		fmt.Fprintf(stderr, "FAIL forge: %v\n", forgeErr)
 	}
@@ -88,6 +124,157 @@ func runDoctorCLI(args []string, out, stderr io.Writer) int {
 	return 0
 }
 
+type doctorCheck struct {
+	Name       string `json:"name"`
+	Status     string `json:"status"`
+	Message    string `json:"message,omitempty"`
+	Permission string `json:"permission,omitempty"`
+}
+
+type doctorReport struct {
+	Status string        `json:"status"`
+	Checks []doctorCheck `json:"checks"`
+}
+
+func writeDoctorJSONFailure(out, stderr io.Writer, code int, name, message string) int {
+	status := "failed"
+	if code == 2 {
+		status = "invalid"
+	}
+	report := doctorReport{Status: status, Checks: []doctorCheck{{Name: name, Status: status, Message: message}}}
+	encoder := json.NewEncoder(out)
+	encoder.SetEscapeHTML(false)
+	if err := encoder.Encode(report); err != nil {
+		fmt.Fprintln(stderr, "doctor: could not write JSON report")
+		return 1
+	}
+	return code
+}
+
+func runDoctorJSON(cfg config.Config, configOnly, modelOnly, forgeOnly, localOnly bool, repo string, out, stderr io.Writer, tokenSource func(context.Context) (string, error)) int {
+	report := doctorReport{Status: "ok"}
+	add := func(name, status, message string) {
+		report.Checks = append(report.Checks, doctorCheck{Name: name, Status: status, Message: message})
+		if status == "failed" {
+			report.Status = "failed"
+		}
+	}
+	add("config", "ok", "YAML configuration loaded")
+	code := 0
+	if localOnly {
+		report.Checks[0].Message = "local configuration loaded"
+		report.Checks = append(report.Checks, doctorLocalChecks(cfg)[1:]...)
+		for _, check := range report.Checks {
+			if check.Status == "failed" {
+				report.Status = "failed"
+				code = 1
+			}
+		}
+	} else if modelOnly {
+		var modelOutput bytes.Buffer
+		if err := doctorModel(doctorHTTPClient(), cfg, &modelOutput); err != nil {
+			add("model", "failed", err.Error())
+			code = 1
+		} else {
+			add("model", "ok", strings.TrimSpace(modelOutput.String()))
+		}
+	} else if !configOnly {
+		if repo == "" {
+			if repos := forgeRepos(cfg); len(repos) == 1 {
+				repo = repos[0]
+			} else {
+				add("forge", "failed", "pass -repo owner/repo to choose a repository")
+				code = 2
+			}
+		}
+		if code == 0 {
+			owner, name, ok := strings.Cut(repo, "/")
+			if !ok || owner == "" || name == "" || owner == "." || owner == ".." || name == "." || name == ".." || strings.ContainsAny(repo, "\\\t\r\n ") || strings.Contains(name, "/") {
+				add("forge", "failed", "expected -repo owner/repo")
+				code = 2
+			} else {
+				client := &http.Client{Timeout: 5 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+				var forgeOutput, modelOutput bytes.Buffer
+				permission, forgeErr := doctorForge(client, tokenSource, cfg.ForgeProvider, forgeAPIURL(cfg), owner, name, &forgeOutput)
+				var modelErr error
+				if !forgeOnly {
+					modelErr = doctorModel(client, cfg, &modelOutput)
+				}
+				if forgeErr != nil {
+					report.Checks = append(report.Checks, doctorCheck{Name: "forge", Status: "failed", Message: forgeErr.Error(), Permission: "unknown"})
+					report.Status = "failed"
+					code = 1
+				} else {
+					report.Checks = append(report.Checks, doctorCheck{Name: "forge", Status: "ok", Message: strings.TrimSpace(forgeOutput.String()), Permission: permission})
+				}
+				if !forgeOnly {
+					if modelErr != nil {
+						add("model", "failed", modelErr.Error())
+						code = 1
+					} else {
+						add("model", "ok", strings.TrimSpace(modelOutput.String()))
+					}
+				}
+				if !forgeOnly {
+					add("writes", "not_checked", "webhook delivery and permission to post reviews are not tested; no writes performed")
+				}
+			}
+		}
+	}
+	encoder := json.NewEncoder(out)
+	encoder.SetEscapeHTML(false)
+	if err := encoder.Encode(report); err != nil {
+		fmt.Fprintln(stderr, "doctor: could not write JSON report")
+		return 1
+	}
+	return code
+}
+
+func runDoctorLocal(cfg config.Config, out, stderr io.Writer) int {
+	checks := doctorLocalChecks(cfg)
+	code := 0
+	for _, check := range checks {
+		fmt.Fprintf(out, "%s %s: %s\n", strings.ToUpper(check.Status), check.Name, check.Message)
+		if check.Status == "failed" {
+			code = 1
+		}
+	}
+	if code != 0 {
+		fmt.Fprintln(stderr, "doctor: local readiness checks failed")
+	}
+	return code
+}
+
+func doctorLocalChecks(cfg config.Config) []doctorCheck {
+	checks := []doctorCheck{{Name: "config", Status: "ok", Message: "local configuration loaded"}}
+	dir, err := os.Open(cfg.DataDir)
+	if err != nil {
+		checks = append(checks, doctorCheck{Name: "data_dir", Status: "failed", Message: "configured data directory is missing or unreadable"})
+	} else {
+		_, readErr := dir.Readdirnames(1)
+		_ = dir.Close()
+		if readErr != nil && !errors.Is(readErr, io.EOF) {
+			checks = append(checks, doctorCheck{Name: "data_dir", Status: "failed", Message: "configured data directory is unreadable"})
+		} else {
+			checks = append(checks, doctorCheck{Name: "data_dir", Status: "ok", Message: "directory exists and can be read"})
+		}
+	}
+	loaded, err := skills.LoadSelected(cfg.AgentSkillsDir, cfg.AgentDefaultSkills)
+	if err != nil {
+		checks = append(checks, doctorCheck{Name: "skills", Status: "failed", Message: "one or more configured skills are unavailable"})
+	} else {
+		checks = append(checks, doctorCheck{Name: "skills", Status: "ok", Message: fmt.Sprintf("%d configured skills available", len(loaded))})
+	}
+	return checks
+}
+
+func doctorHTTPClient() *http.Client {
+	return &http.Client{
+		Timeout:       5 * time.Second,
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}
+}
+
 func doctorValidURL(raw string) bool {
 	u, err := url.Parse(raw)
 	return err == nil && (u.Scheme == "http" || u.Scheme == "https") && u.Hostname() != "" && u.User == nil && !u.ForceQuery && u.RawQuery == "" && u.Fragment == ""
@@ -95,12 +282,12 @@ func doctorValidURL(raw string) bool {
 
 // GitHub REST and Gitea Swagger expose repository metadata, including optional
 // permissions.push, on GET /repos/{owner}/{repo} (under /api/v1 for Gitea).
-func doctorForge(client *http.Client, tokenSource func(context.Context) (string, error), provider, baseURL, owner, name string, out io.Writer) error {
+func doctorForge(client *http.Client, tokenSource func(context.Context) (string, error), provider, baseURL, owner, name string, out io.Writer) (string, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), client.Timeout)
 	defer cancel()
 	token, err := tokenSource(ctx)
 	if err != nil {
-		return errors.New("could not obtain a GitHub App installation token; check app and installation settings")
+		return "unknown", errors.New("could not obtain a GitHub App installation token; check app and installation settings")
 	}
 	prefix, scheme, accept := "/api/v1", "token", "application/json"
 	if provider == "github" {
@@ -114,18 +301,22 @@ func doctorForge(client *http.Client, tokenSource func(context.Context) (string,
 	}
 	endpoint := baseURL + prefix + "/repos/" + url.PathEscape(owner) + "/" + url.PathEscape(name)
 	if err := doctorGet(ctx, client, endpoint, scheme+" "+token, accept, &result); err != nil {
-		return fmt.Errorf("repository lookup failed: %w; check the forge URL, token, and repository access", err)
+		return "unknown", fmt.Errorf("repository lookup failed: %w; check the forge URL, token, and repository access", err)
 	}
 	if !strings.EqualFold(result.FullName, owner+"/"+name) {
-		return errors.New("forge did not return metadata for the requested repository")
+		return "unknown", errors.New("forge did not return metadata for the requested repository")
 	}
 	fmt.Fprintln(out, "OK forge: repository metadata is readable")
 	if result.Permissions.Push == nil {
 		fmt.Fprintln(out, "INFO forge: repository push permission was not reported")
-	} else {
-		fmt.Fprintf(out, "INFO forge: repository push permission reported as %t\n", *result.Permissions.Push)
+		return "unknown", nil
 	}
-	return nil
+	if *result.Permissions.Push {
+		fmt.Fprintln(out, "INFO forge: repository push permission reported as true")
+		return "granted", nil
+	}
+	fmt.Fprintln(out, "INFO forge: repository push permission reported as false")
+	return "denied", nil
 }
 
 // OpenAI-compatible GET /models uses Bearer auth and returns data[].id.
