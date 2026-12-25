@@ -17,6 +17,15 @@ import (
 	"github.com/Eresus-Security-OSS/CodeSpider/internal/store"
 )
 
+func TestDeadLetterPersistenceFailureIncrementsQueueTelemetry(t *testing.T) {
+	p := NewPool(Config{})
+	p.recordQueueDiskError("failed to save exhausted review", os.ErrPermission)
+	_, failures := p.QueueTelemetry()
+	if failures != 1 {
+		t.Fatalf("queue persistence failures = %d, want 1", failures)
+	}
+}
+
 func TestDeadLetterStorePersistsOnlySafeReviewIdentity(t *testing.T) {
 	dir := t.TempDir()
 	p := &Pool{}
@@ -51,12 +60,27 @@ func TestDeadLetterStorePersistsOnlySafeReviewIdentity(t *testing.T) {
 	if got := q.ListDeadLetters(); len(got) != 1 || got[0].Owner != "acme" {
 		t.Fatalf("restored dead letters: %+v", got)
 	}
-	q.forgetDeadLetter(trigger)
+	key, _ := queueKey(trigger)
+	q.historyMu.Lock()
+	q.inFlight = map[reviewQueueKey]struct{}{key: {}}
+	q.historyMu.Unlock()
+	if err := q.DismissDeadLetter(trigger.Owner, trigger.Repo, trigger.PRNumber, trigger.HeadSHA); err != ErrDeadLetterActive {
+		t.Fatalf("active dismissal error = %v, want conflict", err)
+	}
+	q.historyMu.Lock()
+	delete(q.inFlight, key)
+	q.historyMu.Unlock()
+	if err := q.DismissDeadLetter(trigger.Owner, trigger.Repo, trigger.PRNumber, trigger.HeadSHA); err != nil {
+		t.Fatal(err)
+	}
 	if q.isDeadLetter(trigger) || len(q.ListDeadLetters()) != 0 {
-		t.Fatal("forgotten dead letter remained active")
+		t.Fatal("dismissed dead letter remained active")
 	}
 	if _, err := os.Stat(paths[0]); !os.IsNotExist(err) {
 		t.Fatalf("dead-letter file still exists: %v", err)
+	}
+	if err := q.DismissDeadLetter(trigger.Owner, trigger.Repo, trigger.PRNumber, trigger.HeadSHA); !os.IsNotExist(err) {
+		t.Fatalf("second dismissal error = %v, want not-exist", err)
 	}
 }
 
@@ -95,8 +119,11 @@ func TestRequeueDeadLetterPreservesForkAndRefreshesLiveHead(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if err := pool.RequeueDeadLetter(context.Background(), "acme", "api", 7, "deadbeef"); err != nil {
-		t.Fatalf("requeue failed: %v", err)
+	if queued, err := pool.RequeueDeadLetter(context.Background(), "acme", "api", 7, "deadbeef"); err != nil || !queued {
+		t.Fatalf("requeue result = (%t, %v), want queued", queued, err)
+	}
+	if queued, err := pool.RequeueDeadLetter(context.Background(), "acme", "api", 7, "deadbeef"); err != nil || queued {
+		t.Fatalf("duplicate requeue result = (%t, %v), want coalesced duplicate", queued, err)
 	}
 	job, ok := pool.dequeue(context.Background())
 	if !ok {
