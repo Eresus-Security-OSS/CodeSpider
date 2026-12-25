@@ -200,29 +200,77 @@ func RunWithMode(datasetName, mode string, cases []Case, llmPredictor PredictorF
 		}
 
 		matchedPred := make([]bool, len(predicted))
+		assignments := make([]int, len(c.Expected))
+		for ei := range assignments {
+			assignments[ei] = -1
+		}
+
+		// Exact file/category groups are independent. Fuzzy category aliases
+		// are left to the legacy nearest-first pass below so they cannot take
+		// a prediction away from a compatible exact-category expectation.
+		expectedGroups := make(map[string]int, len(c.Expected))
 		for _, exp := range c.Expected {
-			catKey := strings.ToLower(exp.Category)
-			cs := sum.ByCategory[catKey]
-			found := false
+			key := filepath.ToSlash(exp.File) + "\\x00" + strings.ToLower(exp.Category)
+			expectedGroups[key]++
+		}
+		lineOrder := make([]int, 0, len(c.Expected))
+		for ei, exp := range c.Expected {
+			if exp.Line > 0 {
+				lineOrder = append(lineOrder, ei)
+			}
+		}
+		sort.SliceStable(lineOrder, func(i, j int) bool {
+			return c.Expected[lineOrder[i]].Line < c.Expected[lineOrder[j]].Line
+		})
+		for _, ei := range lineOrder {
+			exp := c.Expected[ei]
 			bestIndex := -1
-			bestDistance := int64(0)
+			var bestLine int64
 			for pi, pred := range predicted {
-				if matchedPred[pi] || !matchFileAndCategory(exp, pred) {
+				if matchedPred[pi] || filepath.ToSlash(exp.File) != filepath.ToSlash(pred.Path) ||
+					strings.ToLower(exp.Category) != strings.ToLower(pred.Category) {
 					continue
 				}
-				distance := int64(0)
-				if exp.Line > 0 {
-					distance = abs64(pred.EndLine - exp.Line)
-				}
-				if bestIndex == -1 || (exp.Line > 0 && distance < bestDistance) {
+				distance := abs64(pred.EndLine - exp.Line)
+				if distance <= 3 && (bestIndex == -1 ||
+					(expectedGroups[filepath.ToSlash(exp.File)+"\\x00"+strings.ToLower(exp.Category)] == 1 && distance < abs64(bestLine-exp.Line)) ||
+					(expectedGroups[filepath.ToSlash(exp.File)+"\\x00"+strings.ToLower(exp.Category)] > 1 && pred.EndLine < bestLine)) {
 					bestIndex = pi
-					bestDistance = distance
+					bestLine = pred.EndLine
 				}
 			}
-			if bestIndex != -1 {
+			if bestIndex >= 0 {
+				assignments[ei] = bestIndex
+				matchedPred[bestIndex] = true
+			}
+		}
+
+		for ei, exp := range c.Expected {
+			catKey := strings.ToLower(exp.Category)
+			cs := sum.ByCategory[catKey]
+			bestIndex := assignments[ei]
+			bestDistance := int64(0)
+			if bestIndex >= 0 {
+				bestDistance = abs64(predicted[bestIndex].EndLine - exp.Line)
+			}
+			if bestIndex < 0 {
+				for pi, pred := range predicted {
+					if matchedPred[pi] || !matchFileAndCategory(exp, pred) {
+						continue
+					}
+					distance := int64(0)
+					if exp.Line > 0 {
+						distance = abs64(pred.EndLine - exp.Line)
+					}
+					if bestIndex == -1 || (exp.Line > 0 && distance < bestDistance) {
+						bestIndex = pi
+						bestDistance = distance
+					}
+				}
+			}
+			if bestIndex >= 0 {
 				pred := predicted[bestIndex]
 				matchedPred[bestIndex] = true
-				found = true
 				sum.TruePositives++
 				cs.TruePositives++
 				if exp.Line > 0 {
@@ -237,8 +285,7 @@ func RunWithMode(datasetName, mode string, cases []Case, llmPredictor PredictorF
 						sevHits++
 					}
 				}
-			}
-			if !found {
+			} else {
 				sum.FalseNegatives++
 				cs.FalseNegatives++
 			}
