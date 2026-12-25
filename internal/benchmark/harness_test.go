@@ -92,6 +92,56 @@ func TestRunWithModeReportsAllocatedBytes(t *testing.T) {
 	}
 }
 
+func TestRunWithModeMaximizesInToleranceMatches(t *testing.T) {
+	exp := Case{
+		ID: "adversarial-line-order",
+		Expected: []ExpectedIssue{
+			{File: "main.go", Line: 10, Category: "api", Severity: "high"},
+			{File: "main.go", Line: 14, Category: "api", Severity: "low"},
+		},
+	}
+	predictor := func(Case) []evidence.Finding {
+		return []evidence.Finding{
+			{Path: "main.go", EndLine: 7, Category: "api", Severity: "high"},
+			{Path: "main.go", EndLine: 11, Category: "api", Severity: "low"},
+		}
+	}
+
+	sum, err := RunWithMode("adversarial.jsonl", "llm-only", []Case{exp}, predictor)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sum.TruePositives != 2 || sum.FalsePositives != 0 || sum.FalseNegatives != 0 {
+		t.Fatalf("unexpected finding counts: %+v", sum)
+	}
+	if sum.LineAccuracy != 1 || sum.SeverityAccuracy != 1 {
+		t.Fatalf("expected both predictions to be assigned within tolerance with matching severity: %+v", sum)
+	}
+}
+
+func TestRunWithModeKeepsExactCategoryMatchesAheadOfFuzzyAliases(t *testing.T) {
+	exp := Case{
+		ID: "mixed-category-matching",
+		Expected: []ExpectedIssue{
+			{File: "main.go", Line: 10, Category: "api"},
+			{File: "main.go", Line: 14, Category: "contract"},
+		},
+	}
+	predictor := func(Case) []evidence.Finding {
+		return []evidence.Finding{
+			{Path: "main.go", EndLine: 11, Category: "contract"},
+			{Path: "main.go", EndLine: 7, Category: "api"},
+		}
+	}
+	sum, err := RunWithMode("mixed-category.jsonl", "llm-only", []Case{exp}, predictor)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sum.TruePositives != 2 || sum.FalsePositives != 0 || sum.FalseNegatives != 0 || sum.LineAccuracy != 1 {
+		t.Fatalf("exact-category predictions were not preserved: %+v", sum)
+	}
+}
+
 func TestRunWithModeMatchesNearestFinding(t *testing.T) {
 	exp := Case{
 		ID:       "nearest",
