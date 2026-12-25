@@ -601,15 +601,19 @@ func serveSSEWithHeartbeat(w http.ResponseWriter, r *http.Request, broker *event
 	}
 
 	history, ch := broker.SubscribeWithHistory(r.Context())
+	flushed := false
 	for _, ev := range history {
 		if prKey != "" && ev.PRKey != prKey {
 			continue
 		}
-		if b, err := json.Marshal(ev); err == nil && !writeSSEFrame(w, fmt.Sprintf("data: %s\n\n", b)) {
-			return
+		if b, err := json.Marshal(ev); err == nil {
+			if !writeSSEFrame(w, fmt.Sprintf("data: %s\n\n", b)) {
+				return
+			}
+			flushed = true
 		}
 	}
-	if !writeSSEFrame(w, "") {
+	if !flushed && !writeSSEFrame(w, "") {
 		return
 	}
 	for {
