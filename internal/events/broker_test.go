@@ -6,6 +6,26 @@ import (
 	"time"
 )
 
+func TestCanceledSubscriptionDoesNotReplayHistory(t *testing.T) {
+	b := NewBroker(1)
+	b.Publish(Event{Type: "prior"})
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	history, ch := b.SubscribeWithHistory(ctx)
+	if len(history) != 0 {
+		t.Fatalf("canceled subscriber received history: %v", history)
+	}
+	select {
+	case _, open := <-ch:
+		if open {
+			t.Fatal("canceled subscriber received an event")
+		}
+	default:
+		t.Fatal("canceled subscriber must already be closed")
+	}
+}
+
 func TestBrokerPublishRecentAndSubscribe(t *testing.T) {
 	b := NewBroker(3)
 	b.Publish(Event{Type: "run_started", PRKey: "acme/api#1", Message: "started"})
