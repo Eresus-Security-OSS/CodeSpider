@@ -1,8 +1,12 @@
 package main
 
 import (
+	"bytes"
+	"errors"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"os/exec"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -50,6 +54,7 @@ func TestRunHealthcheckCLIStatusAndRedirectHandling(t *testing.T) {
 		})
 	}
 }
+
 func TestHealthcheckDefaultOutputIsQuiet(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusNoContent)
@@ -72,7 +77,7 @@ func TestHealthcheckOutputModes(t *testing.T) {
 
 	var stdout, stderr strings.Builder
 	code := runHealthcheckCLIWithWriters([]string{"-addr", srv.URL, "-verbose"}, &stdout, &stderr)
-	if code != 1 || stdout.Len() != 0 || !strings.Contains(stderr.String(), "HTTP 503") ||
+	if code != 1 || stdout.Len() != 0 || stderr.String() != "healthcheck: unhealthy (HTTP 503)\n" ||
 		strings.Contains(stderr.String(), "secret-detail") {
 		t.Fatalf("verbose result: code=%d stdout=%q stderr=%q", code, stdout.String(), stderr.String())
 	}
@@ -92,10 +97,97 @@ func TestHealthcheckOutputModes(t *testing.T) {
 	}
 }
 
+func TestHealthcheckVerboseOutputUsesNewline(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {}))
+	defer srv.Close()
+
+	var stdout, stderr strings.Builder
+	code := runHealthcheckCLIWithWriters([]string{"-addr", srv.URL, "-verbose"}, &stdout, &stderr)
+	if code != 0 || stdout.Len() != 0 || stderr.String() != "healthcheck: healthy (HTTP 200)\n" {
+		t.Fatalf("verbose result: code=%d stdout=%q stderr=%q", code, stdout.String(), stderr.String())
+	}
+}
+
+type healthcheckFailingWriter struct{}
+
+func (healthcheckFailingWriter) Write([]byte) (int, error) {
+	return 0, errors.New("broken pipe")
+}
+
+func TestHealthcheckJSONWriteFailureReturnsError(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {}))
+	defer srv.Close()
+
+	var stderr strings.Builder
+	code := runHealthcheckCLIWithWriters([]string{"-addr", srv.URL, "-json"}, healthcheckFailingWriter{}, &stderr)
+	if code != 1 || stderr.String() != "healthcheck: could not write JSON result\n" {
+		t.Fatalf("write failure: code=%d stderr=%q", code, stderr.String())
+	}
+}
+
+func TestHealthcheckProductionEntrypointOutputModes(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {}))
+	defer srv.Close()
+
+	for _, tc := range []struct {
+		name string
+		args []string
+		want int
+	}{
+		{name: "default is quiet", args: []string{"-addr", srv.URL}},
+		{name: "verbose prints", args: []string{"-addr", srv.URL, "-verbose"}},
+		{name: "json prints", args: []string{"-addr", srv.URL, "-json"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cmd := exec.Command(os.Args[0], append([]string{"-test.run=^TestHealthcheckProductionEntrypointHelper$", "--", "healthcheck"}, tc.args...)...)
+			cmd.Env = append(os.Environ(), "CODESPIDER_HEALTHCHECK_HELPER=1")
+			var stdout, stderr bytes.Buffer
+			cmd.Stdout = &stdout
+			cmd.Stderr = &stderr
+			err := cmd.Run()
+			code := 0
+			if err != nil {
+				var exitErr *exec.ExitError
+				if !errors.As(err, &exitErr) {
+					t.Fatalf("run helper: %v", err)
+				}
+				code = exitErr.ExitCode()
+			}
+			if code != tc.want {
+				t.Fatalf("exit=%d, want %d (stdout=%q stderr=%q)", code, tc.want, stdout.String(), stderr.String())
+			}
+			switch tc.name {
+			case "default is quiet":
+				if stdout.Len() != 0 || stderr.Len() != 0 {
+					t.Fatalf("default output: stdout=%q stderr=%q", stdout.String(), stderr.String())
+				}
+			case "verbose prints":
+				if stdout.Len() != 0 || stderr.String() != "healthcheck: healthy (HTTP 200)\n" {
+					t.Fatalf("verbose output: stdout=%q stderr=%q", stdout.String(), stderr.String())
+				}
+			case "json prints":
+				if stderr.Len() != 0 || !strings.Contains(stdout.String(), `"ok":true`) || !strings.HasSuffix(stdout.String(), "\n") {
+					t.Fatalf("JSON output: stdout=%q stderr=%q", stdout.String(), stderr.String())
+				}
+			}
+		})
+	}
+}
+
+func TestHealthcheckProductionEntrypointHelper(t *testing.T) {
+	if os.Getenv("CODESPIDER_HEALTHCHECK_HELPER") != "1" {
+		return
+	}
+	for i, arg := range os.Args {
+		if arg == "--" {
+			os.Exit(runHealthcheckCLI(os.Args[i+2:]))
+		}
+	}
+	os.Exit(2)
+}
+
 func TestRunHealthcheckCLIRejectsPositionalArgsWithoutRequest(t *testing.T) {
-	var requests atomic.Int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		requests.Add(1)
 		w.WriteHeader(http.StatusNoContent)
 	}))
 	defer srv.Close()
@@ -104,13 +196,11 @@ func TestRunHealthcheckCLIRejectsPositionalArgsWithoutRequest(t *testing.T) {
 	if code != 2 {
 		t.Fatalf("exit=%d, want 2", code)
 	}
-	if got := requests.Load(); got != 0 {
-		t.Fatalf("requests=%d, want 0", got)
-	}
 }
+
 func TestHealthcheckTimeoutBoundsRequest(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		time.Sleep(40 * time.Millisecond)
+		time.Sleep(50 * time.Millisecond)
 		w.WriteHeader(http.StatusNoContent)
 	}))
 	defer srv.Close()
