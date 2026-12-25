@@ -1,6 +1,7 @@
 package benchmark
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
@@ -46,6 +47,116 @@ func TestLoadJSONLScannerErrorHasPhysicalLineContext(t *testing.T) {
 	}
 	if strings.Contains(err.Error(), fixtureBody) {
 		t.Fatalf("error includes fixture contents: %v", err)
+	}
+}
+
+func TestRunWithModeUsesCaseSplitMetadata(t *testing.T) {
+	predictor := func(Case) []evidence.Finding { return nil }
+	sum, err := RunWithMode("renamed.jsonl", "llm-only", []Case{{ID: "explicit", Split: "holdout"}}, predictor)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sum.Split != "holdout" {
+		t.Fatalf("summary split = %q, want case metadata holdout", sum.Split)
+	}
+
+	_, err = RunWithMode("renamed.jsonl", "llm-only", []Case{
+		{ID: "one", Split: "dev"},
+		{ID: "two", Split: "validation"},
+	}, predictor)
+	if err == nil || !strings.Contains(err.Error(), "conflicting split metadata") {
+		t.Fatalf("conflicting case split metadata error = %v", err)
+	}
+}
+
+func TestRunWithModeReportsAllocatedBytes(t *testing.T) {
+	predictor := func(Case) []evidence.Finding {
+		return []evidence.Finding{{Path: "main.go", Body: strings.Repeat("finding", 100)}}
+	}
+	sum, err := RunWithMode("empty.jsonl", "llm-only", []Case{{ID: "allocation"}}, predictor)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sum.AllocatedBytes == 0 {
+		t.Fatal("allocated_bytes should report the measured TotalAlloc delta")
+	}
+	if sum.PeakAllocBytes != sum.AllocatedBytes {
+		t.Fatalf("legacy peak_alloc_bytes value = %d, want compatibility value %d", sum.PeakAllocBytes, sum.AllocatedBytes)
+	}
+	payload, err := json.Marshal(sum)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(payload), `"allocated_bytes":`) || !strings.Contains(string(payload), `"peak_alloc_bytes":`) {
+		t.Fatalf("allocation fields missing from JSON summary: %s", payload)
+	}
+}
+
+func TestRunWithModeMatchesNearestFinding(t *testing.T) {
+	exp := Case{
+		ID:       "nearest",
+		Expected: []ExpectedIssue{{File: "main.go", Line: 40, Category: "api", Severity: "high"}},
+	}
+	predictor := func(Case) []evidence.Finding {
+		return []evidence.Finding{
+			{Path: "main.go", EndLine: 4, Category: "api", Severity: "low"},
+			{Path: "main.go", EndLine: 40, Category: "api", Severity: "high"},
+		}
+	}
+
+	sum, err := RunWithMode("nearest.jsonl", "llm-only", []Case{exp}, predictor)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sum.TruePositives != 1 || sum.FalsePositives != 1 || sum.FalseNegatives != 0 {
+		t.Fatalf("unexpected finding counts: %+v", sum)
+	}
+	if sum.LineAccuracy != 1 || sum.SeverityAccuracy != 1 {
+		t.Fatalf("nearest finding was not used for accuracy: %+v", sum)
+	}
+}
+
+func TestMaterializeFilesRejectsUnsafeAndAliasedPaths(t *testing.T) {
+	cases := []struct {
+		name  string
+		files map[string]string
+		want  string
+	}{
+		{name: "parent traversal", files: map[string]string{"../outside.go": "package outside"}, want: `benchmark file path "../outside.go" is not local`},
+		{name: "directory root", files: map[string]string{".": "not a file"}, want: `benchmark file path "." is not local`},
+		{name: "absolute", files: map[string]string{filepath.Join(string(filepath.Separator), "outside.go"): "package outside"}, want: "is not local"},
+		{name: "normalized alias", files: map[string]string{"pkg/../main.go": "package main", "main.go": "package main"}, want: `resolve to the same location`},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			dir, err := materializeFiles(tc.files)
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("materializeFiles error = %v, want substring %q", err, tc.want)
+			}
+			if dir != "" {
+				t.Fatalf("materializeFiles returned directory %q on error", dir)
+			}
+		})
+	}
+}
+
+func TestRunWithModeRejectsUnsupportedAndMissingPredictor(t *testing.T) {
+	cases := []struct {
+		name      string
+		mode      string
+		predictor PredictorFunc
+		want      string
+	}{
+		{name: "unknown mode", mode: "mystery", want: `unsupported benchmark mode "mystery"`},
+		{name: "llm-only without predictor", mode: "llm-only", want: `benchmark mode "llm-only" requires a predictor`},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := RunWithMode("fixture.jsonl", tc.mode, nil, tc.predictor)
+			if err == nil || err.Error() != tc.want {
+				t.Fatalf("RunWithMode error = %v, want %q", err, tc.want)
+			}
+		})
 	}
 }
 

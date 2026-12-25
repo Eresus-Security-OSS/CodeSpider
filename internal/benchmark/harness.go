@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"sort"
 	"strings"
 	"time"
 
@@ -37,6 +38,7 @@ type Case struct {
 	BaseFiles     map[string]string `json:"base_files,omitempty"`
 	Files         map[string]string `json:"files,omitempty"`
 	Expected      []ExpectedIssue   `json:"expected"`
+	Split         string            `json:"split,omitempty"`
 }
 
 // Summary aggregates precision, recall, F1, confidence intervals, false-positive rate, line accuracy, and resource usage.
@@ -62,7 +64,9 @@ type Summary struct {
 	SeverityAccuracy    float64                    `json:"severity_accuracy"`
 	ByCategory          map[string]CategorySummary `json:"by_category,omitempty"`
 	AvgLatencyMs        float64                    `json:"avg_latency_ms"`
-	PeakAllocBytes      uint64                     `json:"peak_alloc_bytes"`
+	AllocatedBytes      uint64                     `json:"allocated_bytes"`
+	// Deprecated: use AllocatedBytes; this field is not a peak measurement.
+	PeakAllocBytes uint64 `json:"peak_alloc_bytes"`
 }
 
 // LoadJSONL loads benchmark cases from a JSONL file.
@@ -102,9 +106,29 @@ func RunOffline(datasetName string, cases []Case) (Summary, error) {
 
 // RunWithMode evaluates deterministic-only, llm-only, or hybrid mode with Wilson 95% confidence intervals.
 func RunWithMode(datasetName, mode string, cases []Case, llmPredictor PredictorFunc) (Summary, error) {
+	if mode != "offline-deterministic" && mode != "deterministic-only" && mode != "llm-only" && mode != "hybrid" {
+		return Summary{}, fmt.Errorf("unsupported benchmark mode %q", mode)
+	}
+	if mode == "llm-only" && llmPredictor == nil {
+		return Summary{}, fmt.Errorf("benchmark mode %q requires a predictor", mode)
+	}
+	split := strings.TrimSuffix(filepath.Base(datasetName), ".jsonl")
+	caseSplit := ""
+	for _, c := range cases {
+		if c.Split == "" {
+			continue
+		}
+		if caseSplit != "" && caseSplit != c.Split {
+			return Summary{}, fmt.Errorf("benchmark cases contain conflicting split metadata %q and %q", caseSplit, c.Split)
+		}
+		caseSplit = c.Split
+	}
+	if caseSplit != "" {
+		split = caseSplit
+	}
 	sum := Summary{
 		Dataset:    datasetName,
-		Split:      strings.TrimSuffix(filepath.Base(datasetName), ".jsonl"),
+		Split:      split,
 		Mode:       mode,
 		Cases:      len(cases),
 		ByCategory: make(map[string]CategorySummary),
@@ -180,28 +204,38 @@ func RunWithMode(datasetName, mode string, cases []Case, llmPredictor PredictorF
 			catKey := strings.ToLower(exp.Category)
 			cs := sum.ByCategory[catKey]
 			found := false
+			bestIndex := -1
+			bestDistance := int64(0)
 			for pi, pred := range predicted {
-				if matchedPred[pi] {
+				if matchedPred[pi] || !matchFileAndCategory(exp, pred) {
 					continue
 				}
-				if matchFileAndCategory(exp, pred) {
-					matchedPred[pi] = true
-					found = true
-					sum.TruePositives++
-					cs.TruePositives++
-					if exp.Line > 0 {
-						lineChecks++
-						if abs64(pred.EndLine-exp.Line) <= 3 {
-							lineHits++
-						}
+				distance := int64(0)
+				if exp.Line > 0 {
+					distance = abs64(pred.EndLine - exp.Line)
+				}
+				if bestIndex == -1 || (exp.Line > 0 && distance < bestDistance) {
+					bestIndex = pi
+					bestDistance = distance
+				}
+			}
+			if bestIndex != -1 {
+				pred := predicted[bestIndex]
+				matchedPred[bestIndex] = true
+				found = true
+				sum.TruePositives++
+				cs.TruePositives++
+				if exp.Line > 0 {
+					lineChecks++
+					if bestDistance <= 3 {
+						lineHits++
 					}
-					if exp.Severity != "" {
-						sevChecks++
-						if strings.EqualFold(exp.Severity, pred.Severity) {
-							sevHits++
-						}
+				}
+				if exp.Severity != "" {
+					sevChecks++
+					if strings.EqualFold(exp.Severity, pred.Severity) {
+						sevHits++
 					}
-					break
 				}
 			}
 			if !found {
@@ -223,7 +257,8 @@ func RunWithMode(datasetName, mode string, cases []Case, llmPredictor PredictorF
 
 	runtime.ReadMemStats(&memStatsAfter)
 	if memStatsAfter.TotalAlloc > memStatsBefore.TotalAlloc {
-		sum.PeakAllocBytes = memStatsAfter.TotalAlloc - memStatsBefore.TotalAlloc
+		sum.AllocatedBytes = memStatsAfter.TotalAlloc - memStatsBefore.TotalAlloc
+		sum.PeakAllocBytes = sum.AllocatedBytes
 	}
 	if len(cases) > 0 {
 		sum.AvgLatencyMs = float64(totalLatency.Milliseconds()) / float64(len(cases))
@@ -266,21 +301,35 @@ func materializeFiles(files map[string]string) (string, error) {
 	if len(files) == 0 {
 		return "", nil
 	}
+	paths := make([]string, 0, len(files))
+	for path := range files {
+		paths = append(paths, path)
+	}
+	sort.Strings(paths)
+
 	dir, err := os.MkdirTemp("", "codespider-bench-*")
 	if err != nil {
 		return "", err
 	}
-	for rel, content := range files {
+	seen := make(map[string]string, len(paths))
+	for _, rel := range paths {
 		clean := filepath.Clean(rel)
-		if filepath.IsAbs(clean) || strings.HasPrefix(clean, "..") {
-			continue
+		if clean == "." || !filepath.IsLocal(clean) {
+			_ = os.RemoveAll(dir)
+			return "", fmt.Errorf("benchmark file path %q is not local", rel)
 		}
+		if previous, exists := seen[clean]; exists {
+			_ = os.RemoveAll(dir)
+			return "", fmt.Errorf("benchmark file paths %q and %q resolve to the same location", previous, rel)
+		}
+		seen[clean] = rel
+
 		dst := filepath.Join(dir, clean)
 		if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
 			_ = os.RemoveAll(dir)
 			return "", err
 		}
-		if err := os.WriteFile(dst, []byte(content), 0o644); err != nil {
+		if err := os.WriteFile(dst, []byte(files[rel]), 0o644); err != nil {
 			_ = os.RemoveAll(dir)
 			return "", err
 		}
