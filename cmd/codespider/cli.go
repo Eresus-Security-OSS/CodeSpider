@@ -255,7 +255,7 @@ func runBenchCLI(args []string) int {
 }
 
 func runHealthcheckCLI(args []string) int {
-	return runHealthcheckCLIWithWriters(args, io.Discard, io.Discard)
+	return runHealthcheckCLIWithWriters(args, os.Stdout, os.Stderr)
 }
 
 func runHealthcheckCLIWithWriters(args []string, stdout, stderr io.Writer) int {
@@ -291,16 +291,19 @@ func runHealthcheckCLIWithWriters(args []string, stdout, stderr io.Writer) int {
 	}
 	ok := reason == ""
 	if *jsonOut {
-		_ = json.NewEncoder(stdout).Encode(struct {
+		if err := json.NewEncoder(stdout).Encode(struct {
 			OK     bool   `json:"ok"`
 			Status int    `json:"status,omitempty"`
 			Error  string `json:"error,omitempty"`
-		}{OK: ok, Status: status, Error: reason})
+		}{OK: ok, Status: status, Error: reason}); err != nil {
+			fmt.Fprintln(stderr, "healthcheck: could not write JSON result")
+			return 1
+		}
 	} else if *verbose {
 		if ok {
-			fmt.Fprintf(stderr, "healthcheck: healthy (HTTP %d)\\n", status)
+			fmt.Fprintf(stderr, "healthcheck: healthy (HTTP %d)\n", status)
 		} else if status != 0 {
-			fmt.Fprintf(stderr, "healthcheck: unhealthy (HTTP %d)\\n", status)
+			fmt.Fprintf(stderr, "healthcheck: unhealthy (HTTP %d)\n", status)
 		} else {
 			fmt.Fprintln(stderr, "healthcheck: unhealthy (transport error)")
 		}
