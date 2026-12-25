@@ -266,9 +266,17 @@ func runHealthcheckCLIWithWriters(args []string, stdout, stderr io.Writer) int {
 	jsonOut := fs.Bool("json", false, "Print a machine-readable result to stdout")
 	timeout := fs.Duration("timeout", 3*time.Second, "Request timeout (must be >0 and <=5m)")
 	if err := fs.Parse(args); err != nil {
+		if err == flag.ErrHelp {
+			return 0
+		}
 		return 2
 	}
-	if fs.NArg() != 0 || *timeout <= 0 || *timeout > 5*time.Minute {
+	if fs.NArg() != 0 {
+		fmt.Fprintln(stderr, "healthcheck: positional arguments are not supported; use -addr")
+		return 2
+	}
+	if *timeout <= 0 || *timeout > 5*time.Minute {
+		fmt.Fprintln(stderr, "healthcheck: -timeout must be greater than zero and at most 5m")
 		return 2
 	}
 	client := &http.Client{
