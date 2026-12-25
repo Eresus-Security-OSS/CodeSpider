@@ -4,6 +4,7 @@ package sarif
 import (
 	"encoding/json"
 	"net/url"
+	"sort"
 
 	"github.com/Eresus-Security-OSS/CodeSpider/internal/evidence"
 	"github.com/Eresus-Security-OSS/CodeSpider/internal/security"
@@ -16,8 +17,22 @@ type logDoc struct {
 }
 
 type run struct {
-	Tool    tool     `json:"tool"`
-	Results []result `json:"results"`
+	Tool        tool         `json:"tool"`
+	Results     []result     `json:"results"`
+	Invocations []invocation `json:"invocations,omitempty"`
+}
+
+type invocation struct {
+	ExecutionSuccessful bool           `json:"executionSuccessful"`
+	Properties          map[string]any `json:"properties,omitempty"`
+}
+
+type ExportMetadata struct {
+	Version string
+	Repo    string
+	PR      int64
+	Offline bool
+	DryRun  bool
 }
 
 type tool struct {
@@ -25,12 +40,20 @@ type tool struct {
 }
 
 type driver struct {
-	Name           string `json:"name"`
-	InformationURI string `json:"informationUri"`
+	Name           string                `json:"name"`
+	InformationURI string                `json:"informationUri"`
+	Version        string                `json:"version,omitempty"`
+	Rules          []reportingDescriptor `json:"rules,omitempty"`
+}
+
+type reportingDescriptor struct {
+	ID               string  `json:"id"`
+	ShortDescription message `json:"shortDescription"`
 }
 
 type result struct {
 	RuleID              string            `json:"ruleId"`
+	RuleIndex           int               `json:"ruleIndex"`
 	Level               string            `json:"level"`
 	Message             message           `json:"message"`
 	Locations           []location        `json:"locations,omitempty"`
@@ -62,7 +85,23 @@ type region struct {
 
 // Marshal serializes findings and secret scan alerts as SARIF 2.1.0 JSON.
 func Marshal(findings []evidence.Finding, secrets []security.Finding) ([]byte, error) {
+	return MarshalWithMetadata(findings, secrets, ExportMetadata{})
+}
+
+// MarshalWithMetadata serializes findings and records the producing CLI context.
+func MarshalWithMetadata(findings []evidence.Finding, secrets []security.Finding, metadata ExportMetadata) ([]byte, error) {
 	results := make([]result, 0, len(findings)+len(secrets))
+	ruleIndexes := make(map[string]int, len(findings)+len(secrets))
+	ruleIDs := make([]string, 0, len(findings)+len(secrets))
+	addRule := func(id string) int {
+		if index, ok := ruleIndexes[id]; ok {
+			return index
+		}
+		index := len(ruleIDs)
+		ruleIndexes[id] = index
+		ruleIDs = append(ruleIDs, id)
+		return index
+	}
 
 	for _, f := range findings {
 		ruleID := f.RuleID
@@ -73,13 +112,11 @@ func Marshal(findings []evidence.Finding, secrets []security.Finding) ([]byte, e
 		if start <= 0 {
 			start = f.EndLine
 		}
-		if start <= 0 {
-			start = 1
-		}
 		res := result{
-			RuleID:     ruleID,
-			Level:      sarifLevel(f.Severity),
-			Message:    message{Text: f.Body},
+			RuleID:    ruleID,
+			RuleIndex: addRule(ruleID),
+			Level:     sarifLevel(f.Severity),
+			Message:   message{Text: findingMessage(f.Title, f.Body, ruleID)},
 			Properties: map[string]any{
 				"evidenceState":   f.State,
 				"evidence":        f.Evidence,
@@ -88,16 +125,15 @@ func Marshal(findings []evidence.Finding, secrets []security.Finding) ([]byte, e
 			},
 		}
 		if f.Path != "" {
-			end := f.EndLine
-			if end < start {
-				end = 0
+			physical := physicalLocation{ArtifactLocation: artifactLocation{URI: artifactURI(f.Path)}}
+			if start > 0 {
+				end := f.EndLine
+				if end < start {
+					end = 0
+				}
+				physical.Region = &region{StartLine: start, EndLine: end}
 			}
-			res.Locations = []location{{
-				PhysicalLocation: physicalLocation{
-					ArtifactLocation: artifactLocation{URI: artifactURI(f.Path)},
-					Region:           &region{StartLine: start, EndLine: end},
-				},
-			}}
+			res.Locations = []location{{PhysicalLocation: physical}}
 		}
 		if f.Fingerprint != "" {
 			res.PartialFingerprints = map[string]string{"codespider/v1": f.Fingerprint}
@@ -107,13 +143,11 @@ func Marshal(findings []evidence.Finding, secrets []security.Finding) ([]byte, e
 
 	for _, s := range secrets {
 		line := int64(s.Line)
-		if line <= 0 {
-			line = 1
-		}
 		res := result{
-			RuleID:  "CS-SECRET-001",
-			Level:   "error",
-			Message: message{Text: s.Kind + " (" + s.MaskedPreview + ") detected in commit history"},
+			RuleID:    "CS-SECRET-001",
+			RuleIndex: addRule("CS-SECRET-001"),
+			Level:     "error",
+			Message:   message{Text: secretMessage(s)},
 			Properties: map[string]any{
 				"evidenceState": evidence.StateStaticallySupported,
 				"inHistoryOnly": s.InHistoryOnly,
@@ -121,14 +155,21 @@ func Marshal(findings []evidence.Finding, secrets []security.Finding) ([]byte, e
 			},
 		}
 		if s.File != "" {
-			res.Locations = []location{{
-				PhysicalLocation: physicalLocation{
-					ArtifactLocation: artifactLocation{URI: artifactURI(s.File)},
-					Region:           &region{StartLine: line},
-				},
-			}}
+			physical := physicalLocation{ArtifactLocation: artifactLocation{URI: artifactURI(s.File)}}
+			if line > 0 {
+				physical.Region = &region{StartLine: line}
+			}
+			res.Locations = []location{{PhysicalLocation: physical}}
 		}
 		results = append(results, res)
+	}
+
+	sort.Strings(ruleIDs)
+	for index, id := range ruleIDs {
+		ruleIndexes[id] = index
+	}
+	for index := range results {
+		results[index].RuleIndex = ruleIndexes[results[index].RuleID]
 	}
 
 	doc := logDoc{
@@ -139,12 +180,63 @@ func Marshal(findings []evidence.Finding, secrets []security.Finding) ([]byte, e
 				Driver: driver{
 					Name:           "CodeSpider",
 					InformationURI: "https://github.com/Eresus-Security-OSS/CodeSpider",
+					Version:        metadata.Version,
+					Rules:          reportingDescriptors(ruleIDs),
 				},
 			},
 			Results: results,
+			Invocations: []invocation{{
+				ExecutionSuccessful: true,
+				Properties:          invocationProperties(metadata),
+			}},
 		}},
 	}
 	return json.MarshalIndent(doc, "", "  ")
+}
+
+func invocationProperties(metadata ExportMetadata) map[string]any {
+	properties := make(map[string]any, 4)
+	if metadata.Repo != "" {
+		properties["repository"] = metadata.Repo
+	}
+	if metadata.PR > 0 {
+		properties["pullRequest"] = metadata.PR
+	}
+	properties["offline"] = metadata.Offline
+	properties["dryRun"] = metadata.DryRun
+	return properties
+}
+
+func findingMessage(title, body, ruleID string) string {
+	if body != "" {
+		return body
+	}
+	if title != "" {
+		return title
+	}
+	return "CodeSpider finding (" + ruleID + ")"
+}
+
+func secretMessage(f security.Finding) string {
+	kind := f.Kind
+	if kind == "" {
+		kind = "Secret"
+	}
+	if f.MaskedPreview == "" {
+		return kind + " detected in commit history"
+	}
+	return kind + " (" + f.MaskedPreview + ") detected in commit history"
+}
+
+func reportingDescriptors(ruleIDs []string) []reportingDescriptor {
+	rules := make([]reportingDescriptor, 0, len(ruleIDs))
+	for _, id := range ruleIDs {
+		rules = append(rules, reportingDescriptor{
+			ID:               id,
+			ShortDescription: message{Text: id},
+		})
+	}
+	return rules
 }
 
 func artifactURI(path string) string {
