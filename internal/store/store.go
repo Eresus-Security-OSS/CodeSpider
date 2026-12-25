@@ -181,8 +181,25 @@ func (s *Store) RecentRuns() []RunRecord {
 	return out
 }
 
-// ListRuns returns newest-first paginated run records matching optional status and repo filters.
+// RunFilter selects records from the bounded recent-run history.
+type RunFilter struct {
+	Status    string
+	Repo      string
+	ExactRepo bool
+	PRNumber  int
+	HeadSHA   string
+	Stage     string
+	Reason    string
+}
+
+// ListRuns returns newest-first paginated run records matching optional status and
+// legacy substring repo filters.
 func (s *Store) ListRuns(offset, limit int, statusFilter, repoFilter string) ([]RunRecord, int) {
+	return s.ListRunsFiltered(offset, limit, RunFilter{Status: statusFilter, Repo: repoFilter})
+}
+
+// ListRunsFiltered returns newest-first records matching the supplied filters.
+func (s *Store) ListRunsFiltered(offset, limit int, filter RunFilter) ([]RunRecord, int) {
 	if s == nil {
 		return nil, 0
 	}
@@ -198,11 +215,32 @@ func (s *Store) ListRuns(offset, limit int, statusFilter, repoFilter string) ([]
 	var filtered []RunRecord
 	for i := len(s.state.RecentRuns) - 1; i >= 0; i-- {
 		r := s.state.RecentRuns[i]
-		if statusFilter != "" && !strings.EqualFold(r.Status, statusFilter) {
+		if filter.Status != "" && !strings.EqualFold(r.Status, filter.Status) {
 			continue
 		}
-		if repoFilter != "" && !strings.Contains(strings.ToLower(r.PRKey), strings.ToLower(repoFilter)) {
+		if filter.HeadSHA != "" && r.HeadSHA != filter.HeadSHA {
 			continue
+		}
+		if filter.Stage != "" && !strings.EqualFold(r.Stage, filter.Stage) {
+			continue
+		}
+		if filter.Reason != "" && !strings.EqualFold(r.Reason, filter.Reason) {
+			continue
+		}
+		if filter.Repo != "" {
+			repoKey := strings.ToLower(r.PRKey)
+			queryRepo := strings.ToLower(filter.Repo)
+			if filter.PRNumber > 0 {
+				if repoKey != fmt.Sprintf("%s#%d", queryRepo, filter.PRNumber) {
+					continue
+				}
+			} else if filter.ExactRepo {
+				if !strings.HasPrefix(repoKey, queryRepo+"#") {
+					continue
+				}
+			} else if !strings.Contains(repoKey, queryRepo) {
+				continue
+			}
 		}
 		filtered = append(filtered, r)
 	}

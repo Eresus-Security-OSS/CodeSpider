@@ -75,6 +75,42 @@ func TestStorePersistenceAndQueries(t *testing.T) {
 	}
 }
 
+func TestListRunsExactRepoPreservesLegacySubstring(t *testing.T) {
+	st, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, key := range []string{"team/api#1", "team/api-tools#2", "other/api#3"} {
+		if err := st.RecordRun(RunRecord{PRKey: key, Status: "success"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	legacy, legacyTotal := st.ListRuns(0, 10, "", "team/api")
+	if legacyTotal != 2 || len(legacy) != 2 {
+		t.Fatalf("legacy substring result count=%d total=%d", len(legacy), legacyTotal)
+	}
+	exact, exactTotal := st.ListRunsFiltered(0, 10, RunFilter{Repo: "team/api", ExactRepo: true})
+	if exactTotal != 1 || len(exact) != 1 || exact[0].PRKey != "team/api#1" {
+		t.Fatalf("exact repo result=%+v total=%d", exact, exactTotal)
+	}
+}
+
+func TestListRunsHeadSHARequiresExactMatch(t *testing.T) {
+	st, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, sha := range []string{"abc123", "abc1234", "ABC123"} {
+		if err := st.RecordRun(RunRecord{PRKey: "team/api#12", HeadSHA: sha, Status: "success"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got, total := st.ListRunsFiltered(0, 10, RunFilter{HeadSHA: "abc123"})
+	if total != 1 || len(got) != 1 || got[0].HeadSHA != "abc123" {
+		t.Fatalf("head SHA result=%+v total=%d", got, total)
+	}
+}
+
 func TestSkippedRunDoesNotMarkCommitReviewed(t *testing.T) {
 	st, err := Open(t.TempDir())
 	if err != nil {

@@ -11,6 +11,169 @@ import (
 	"github.com/Eresus-Security-OSS/CodeSpider/internal/store"
 )
 
+func TestReviewsAPIExactRepoFilter(t *testing.T) {
+	reviews, err := store.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, key := range []string{"team/api#1", "team/api-tools#2"} {
+		if err := reviews.RecordRun(store.RunRecord{PRKey: key, Status: "success"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	mux := http.NewServeMux()
+	registerOperationsAPI(mux, "test-token", apiDeps{store: reviews})
+	req := httptest.NewRequest(http.MethodGet, "/api/reviews?repo=team%2Fapi&repo_exact=true", nil)
+	req.Header.Set("Authorization", "Bearer test-token")
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, req)
+	var response struct {
+		Total int               `json:"total"`
+		Items []store.RunRecord `json:"items"`
+	}
+	if rec.Code != http.StatusOK || json.Unmarshal(rec.Body.Bytes(), &response) != nil {
+		t.Fatalf("status=%d body=%q", rec.Code, rec.Body.String())
+	}
+	if response.Total != 1 || len(response.Items) != 1 || response.Items[0].PRKey != "team/api#1" {
+		t.Fatalf("exact repo result=%+v total=%d", response.Items, response.Total)
+	}
+}
+
+func TestReviewsAPIExactPRSelectorRequiresRepository(t *testing.T) {
+	reviews, err := store.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, key := range []string{"team/api#12", "team/api#123", "team/api-tools#12"} {
+		if err := reviews.RecordRun(store.RunRecord{PRKey: key, Status: "success"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	mux := http.NewServeMux()
+	registerOperationsAPI(mux, "test-token", apiDeps{store: reviews})
+	for _, tc := range []struct {
+		query string
+		code  int
+		want  string
+	}{
+		{query: "?repo=team%2Fapi&pr=12", code: http.StatusOK, want: "team/api#12"},
+		{query: "?pr=12", code: http.StatusBadRequest},
+		{query: "?repo=team%2Fapi&pr=12x", code: http.StatusBadRequest},
+	} {
+		req := httptest.NewRequest(http.MethodGet, "/api/reviews"+tc.query, nil)
+		req.Header.Set("Authorization", "Bearer test-token")
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, req)
+		if rec.Code != tc.code {
+			t.Fatalf("query=%q status=%d want=%d body=%q", tc.query, rec.Code, tc.code, rec.Body.String())
+		}
+		if tc.want != "" && !strings.Contains(rec.Body.String(), tc.want) {
+			t.Fatalf("query=%q body=%q missing %q", tc.query, rec.Body.String(), tc.want)
+		}
+	}
+}
+
+func TestReviewsAPIHeadSHAFilterIsExact(t *testing.T) {
+	reviews, err := store.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, sha := range []string{"retry-sha", "retry-sha-next"} {
+		if err := reviews.RecordRun(store.RunRecord{PRKey: "team/api#12", HeadSHA: sha, Status: "failed"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	mux := http.NewServeMux()
+	registerOperationsAPI(mux, "test-token", apiDeps{store: reviews})
+	req := httptest.NewRequest(http.MethodGet, "/api/reviews?head_sha=retry-sha", nil)
+	req.Header.Set("Authorization", "Bearer test-token")
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, req)
+	var response struct {
+		Total int               `json:"total"`
+		Items []store.RunRecord `json:"items"`
+	}
+	if rec.Code != http.StatusOK || json.Unmarshal(rec.Body.Bytes(), &response) != nil {
+		t.Fatalf("status=%d body=%q", rec.Code, rec.Body.String())
+	}
+	if response.Total != 1 || len(response.Items) != 1 || response.Items[0].HeadSHA != "retry-sha" {
+		t.Fatalf("head SHA result=%+v total=%d", response.Items, response.Total)
+	}
+}
+
+func TestReviewsAPICombinesLifecycleFilters(t *testing.T) {
+	reviews, err := store.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	records := []store.RunRecord{
+		{PRKey: "team/api#12", HeadSHA: "sha-a", Status: "failed", Stage: "review", Reason: "model_timeout"},
+		{PRKey: "team/api#12", HeadSHA: "sha-b", Status: "failed", Stage: "review", Reason: "provider_error"},
+		{PRKey: "team/api#12", HeadSHA: "sha-c", Status: "failed", Stage: "publish", Reason: "model_timeout"},
+	}
+	for _, record := range records {
+		if err := reviews.RecordRun(record); err != nil {
+			t.Fatal(err)
+		}
+	}
+	mux := http.NewServeMux()
+	registerOperationsAPI(mux, "test-token", apiDeps{store: reviews})
+	req := httptest.NewRequest(http.MethodGet, "/api/reviews?repo=team%2Fapi&pr=12&stage=REVIEW&reason=model_timeout", nil)
+	req.Header.Set("Authorization", "Bearer test-token")
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, req)
+	var response struct {
+		Total int               `json:"total"`
+		Items []store.RunRecord `json:"items"`
+	}
+	if rec.Code != http.StatusOK || json.Unmarshal(rec.Body.Bytes(), &response) != nil {
+		t.Fatalf("status=%d body=%q", rec.Code, rec.Body.String())
+	}
+	if response.Total != 1 || len(response.Items) != 1 || response.Items[0].HeadSHA != "sha-a" {
+		t.Fatalf("combined lifecycle filters result=%+v total=%d", response.Items, response.Total)
+	}
+}
+
+func TestReviewsAPIHistoryExportsAreBoundedAndSafe(t *testing.T) {
+	reviews, err := store.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, record := range []store.RunRecord{
+		{PRKey: "team/api#12", HeadSHA: "sha-12", Reason: "=HYPERLINK(\\\"x\\\")", Status: "failed"},
+		{PRKey: "team/api#13", HeadSHA: "sha-13", Reason: "ordinary", Status: "success"},
+	} {
+		if err := reviews.RecordRun(record); err != nil {
+			t.Fatal(err)
+		}
+	}
+	mux := http.NewServeMux()
+	registerOperationsAPI(mux, "test-token", apiDeps{store: reviews})
+	for _, tc := range []struct {
+		format string
+		query  string
+		needle string
+	}{
+		{format: "csv", query: "?status=failed&limit=1&format=csv", needle: "'=HYPERLINK"},
+		{format: "ndjson", query: "?status=success&limit=1&format=ndjson", needle: `"head_sha":"sha-13"`},
+	} {
+		req := httptest.NewRequest(http.MethodGet, "/api/reviews"+tc.query, nil)
+		req.Header.Set("Authorization", "Bearer test-token")
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), tc.needle) {
+			t.Fatalf("format=%s status=%d body=%q missing=%q", tc.format, rec.Code, rec.Body.String(), tc.needle)
+		}
+		if (tc.format == "ndjson" && strings.Contains(rec.Body.String(), "sha-12")) ||
+			(tc.format == "csv" && strings.Contains(rec.Body.String(), "sha-13")) {
+			t.Fatalf("format=%s escaped the filtered bounded page: %q", tc.format, rec.Body.String())
+		}
+		if rec.Header().Get("Content-Disposition") == "" {
+			t.Fatalf("format=%s missing attachment header", tc.format)
+		}
+	}
+}
+
 func TestHandleDryRunRejectsOversizedRequests(t *testing.T) {
 	for _, tc := range []struct {
 		name string
@@ -64,9 +227,9 @@ func TestReviewsAPIPaginationReportsEffectiveBounds(t *testing.T) {
 			}
 
 			var response struct {
-				Total  int                `json:"total"`
-				Offset int                `json:"offset"`
-				Limit  int                `json:"limit"`
+				Total  int               `json:"total"`
+				Offset int               `json:"offset"`
+				Limit  int               `json:"limit"`
 				Items  []store.RunRecord `json:"items"`
 			}
 			if err := json.Unmarshal(rec.Body.Bytes(), &response); err != nil {

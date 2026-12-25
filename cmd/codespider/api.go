@@ -1,11 +1,13 @@
 package main
 
 import (
+	"encoding/csv"
 	"encoding/json"
 	"io"
 	"net/http"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/Eresus-Security-OSS/CodeSpider/internal/audit"
 	"github.com/Eresus-Security-OSS/CodeSpider/internal/benchmark"
@@ -26,6 +28,32 @@ type apiDeps struct {
 	skillsDir string
 }
 
+func writeReviewHistoryCSV(w http.ResponseWriter, items []store.RunRecord) {
+	w.Header().Set("Content-Type", "text/csv; charset=utf-8")
+	w.Header().Set("Content-Disposition", `attachment; filename="review-history.csv"`)
+	writer := csv.NewWriter(w)
+	_ = writer.Write([]string{
+		"pr_key", "kind", "head_sha", "model", "verdict", "steps_used", "tokens_used",
+		"inline_comments", "stages", "stage", "reason", "duration_ms", "status", "finished_at",
+	})
+	for _, item := range items {
+		stages, _ := json.Marshal(item.Stages)
+		row := []string{
+			item.PRKey, item.Kind, item.HeadSHA, item.Model, item.Verdict, strconv.Itoa(item.StepsUsed),
+			strconv.Itoa(item.TokensUsed), strconv.Itoa(item.InlineComments), string(stages), item.Stage,
+			item.Reason, strconv.FormatInt(item.DurationMs, 10), item.Status, item.FinishedAt.Format(time.RFC3339Nano),
+		}
+		for i, cell := range row {
+			trimmed := strings.TrimLeft(cell, " \\t\\r\\n")
+			if len(trimmed) > 0 && strings.ContainsRune("=+-@", rune(trimmed[0])) {
+				row[i] = "'" + cell
+			}
+		}
+		_ = writer.Write(row)
+	}
+	writer.Flush()
+}
+
 func registerOperationsAPI(mux *http.ServeMux, adminToken string, deps apiDeps) {
 	mux.HandleFunc("/api/reviews", requireAdminToken(adminToken, func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet {
@@ -42,9 +70,43 @@ func registerOperationsAPI(mux *http.ServeMux, adminToken string, deps apiDeps) 
 		}
 		status := strings.TrimSpace(r.URL.Query().Get("status"))
 		repo := strings.TrimSpace(r.URL.Query().Get("repo"))
-		items, total := deps.store.ListRuns(offset, limit, status, repo)
+		headSHA := strings.TrimSpace(r.URL.Query().Get("head_sha"))
+		stage := strings.TrimSpace(r.URL.Query().Get("stage"))
+		reason := strings.TrimSpace(r.URL.Query().Get("reason"))
+		prNumber := 0
+		if rawPR := strings.TrimSpace(r.URL.Query().Get("pr")); rawPR != "" {
+			parsedPR, err := strconv.Atoi(rawPR)
+			if err != nil || parsedPR < 1 || repo == "" {
+				http.Error(w, "pr must be a positive number and requires repo", http.StatusBadRequest)
+				return
+			}
+			prNumber = parsedPR
+		}
+		items, total := deps.store.ListRunsFiltered(offset, limit, store.RunFilter{
+			Status: status, Repo: repo, ExactRepo: r.URL.Query().Get("repo_exact") == "true",
+			PRNumber: prNumber, HeadSHA: headSHA, Stage: stage, Reason: reason,
+		})
 		if items == nil {
 			items = []store.RunRecord{}
+		}
+		switch strings.ToLower(strings.TrimSpace(r.URL.Query().Get("format"))) {
+		case "csv":
+			writeReviewHistoryCSV(w, items)
+			return
+		case "ndjson":
+			w.Header().Set("Content-Type", "application/x-ndjson")
+			w.Header().Set("Content-Disposition", `attachment; filename="review-history.ndjson"`)
+			encoder := json.NewEncoder(w)
+			for _, item := range items {
+				if err := encoder.Encode(item); err != nil {
+					return
+				}
+			}
+			return
+		case "":
+		default:
+			http.Error(w, "format must be csv or ndjson", http.StatusBadRequest)
+			return
 		}
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(map[string]any{
