@@ -1,19 +1,29 @@
 ---
 name: migrations-db
-version: "2"
-description: Zero-downtime database migration and rollback safety skill for SQL DDL, table locks, backward compatibility, and paired down-scripts.
-tags: [sql, migrations, database, rollback]
-paths: ["*.sql", "migrations/*", "db/*"]
+version: "3"
+description: Review database migrations for deploy-order compatibility, engine-specific locking, transaction safety, and recoverable data changes.
+tags: [database, migrations, sql, rollout-safety]
+paths: ["*.sql", "migrations/", "prisma/schema.prisma"]
 tools: [get_pr_diff, read_file, list_files, search_code]
 ---
 
-Audit SQL migrations and schema changes for **production table locks, data loss, and unsafe rollbacks**.
+Review changed migrations for **a concrete failure or data-integrity risk in a real deploy or recovery path**. A destructive-looking statement, missing `.down.sql`, or SQL keyword is not sufficient by itself. Keep this a bounded, read-only review: do not run migrations, generate traffic, or execute proof tests.
 
-## 1. Expand-Contract & Lock Checklist
-- **Destructive DDL (`critical`):** `DROP TABLE`, `DROP COLUMN`, or `TRUNCATE TABLE` deployed in the same release as application code breaks rolling deploys and causes irreversible data loss on rollback.
-- **Exclusive Table Locks (`warning`):** `CREATE INDEX` without `CONCURRENTLY` (PostgreSQL), `ALTER COLUMN ... TYPE` full-table rewrites, or `ADD COLUMN ... NOT NULL` without a `DEFAULT`.
-- **Rollback Readiness (`warning`):** `.up.sql` migrations missing a paired `.down.sql` rollback script (or irreversible data transformations without backfill safety).
-- **Application Code Safety (`warning`):** Schema changes that break older running replicas (e.g., renaming a column still queried during zero-downtime rollout).
+## Investigation workflow
 
-## 2. Noise Suppression
-- Do not flag `CREATE INDEX CONCURRENTLY`, `ADD COLUMN ... NOT NULL DEFAULT ...`, or `.up.sql` files that include a valid `.down.sql` companion.
+1. **Establish where and how it runs.** Read the changed migration and nearby files with `get_pr_diff`, `read_file`, and `list_files`. Identify the database engine and version from repository evidence (for example, Prisma datasource plus deployment or migration configuration), and identify the runner, ordering, and whether it wraps a migration or statement in a transaction. Use `search_code` to find the application queries and the runner settings that touch changed objects. If engine/version or runner semantics are absent, say so; do not assert a lock mode, rewrite, or transaction failure from SQL syntax alone.
+2. **Build the rollout matrix.** For each changed schema state, check these combinations: old application + old schema (baseline), old application + new schema (expand phase), new application + new schema (steady state), and new application + old schema (rollback/recovery). Name the query, write, or invariant that fails in each unsafe combination. A migration is not zero-downtime merely because it is additive: old replicas may still write rows that violate a new constraint, and new code may start using a column before every replica can see it. For renames or removals, look for a staged expand, dual-read/write, backfill, and later contract sequence.
+3. **Assess physical and transactional effects.** For each DDL operation, establish whether the target engine/version takes a blocking lock, scans or rewrites the table, or holds locks for the migration's duration. Qualify the risk with table size, write volume, and deployment window when known; without those facts, report the lock/rewrite as a conditional risk, not a predicted outage. In PostgreSQL, check whether an index is built `CONCURRENTLY` where blocking is material, and whether the runner disables its normal transaction wrapper for that migration: concurrent index creation cannot run inside a transaction block. Confirm both the SQL form and runner setting; do not call it safe from the keyword alone.
+4. **Evaluate data work and recovery.** A backfill should be bounded, repeatable, and safe to resume after partial completion: inspect its selection predicate, batch/checkpoint behavior, and whether retries overwrite or duplicate results. Determine how a failed or interrupted rollout is recovered (forward repair, rerun, restore, or supported rollback). A down script is neither universally required nor proof of recoverability; irreversible transformations can be safe with an explicit verified recovery path, while a syntactically valid down script can still lose concurrent writes or transformed data. Ignore SQL fixtures, snapshots, and test seeds as deployment migrations unless evidence shows the runner applies them in production.
+
+## Evidence and finding threshold
+
+Report only an observed migration/runner/application combination with a plausible, concrete consequence: an old replica issues a query after a column is removed; a new constraint rejects writes still made by old code; a transaction wrapper rejects `CREATE INDEX CONCURRENTLY`; a non-resumable batch leaves required rows incomplete after interruption; or an engine-supported DDL operation blocks/rebuilds a table at a demonstrated production scale. Cite changed migration lines and the evidence for engine, runner, application usage, and affected phase. Severity reflects demonstrated data loss, failed deploy, unavailability, or recovery impact. Do not mark every `DROP`, `NOT NULL`, ordinary index, or absent down file as critical. If table size, engine version, deploy order, or recovery procedure is missing and changes the conclusion, name that context and withhold a confirmed impact claim.
+
+**Illustrative finding:** a PostgreSQL migration adds `CREATE INDEX CONCURRENTLY`, but the repository's runner wraps every migration in a transaction and has no per-migration opt-out; the migration will fail before the new application can rely on the index. Cite the statement and wrapper setting. **Counterexample:** the same SQL appears under a fixture directory that the deployment runner excludes; it is not a production migration. A large-table rewrite claim without engine/version or table-size evidence is conditional, not an observed outage.
+
+## Minimal validation ownership
+
+For an old/new application-schema incompatibility, propose one migration-boundary integration test owned by the service/migration team: apply the expansion, run the still-supported old query/write, then run the new application's affected operation. For a resumable-backfill defect, propose one migration-owner test that interrupts a batch, reruns it, and asserts each target row is updated exactly once to the intended value. For a transaction/DDL mismatch, propose one runner integration test that executes the migration with its configured transaction setting against the declared engine. Choose only the test matching the evidenced defect; do not demand a general migration test suite.
+
+Use the parent review contract for verdicts and severity. Do not create a second scoring system or infer production impact from an unexecuted fixture.
