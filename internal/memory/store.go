@@ -125,8 +125,22 @@ func (s *Store) RecordFeedback(authorized bool, rec FeedbackRecord) error {
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.state.Feedback[feedbackKey(rec.Repo, rec.Fingerprint)] = rec
-	return s.saveLocked()
+	key := feedbackKey(rec.Repo, rec.Fingerprint)
+	if s.path == "" {
+		s.state.Feedback[key] = rec
+		return nil
+	}
+	next := s.state
+	next.Feedback = make(map[string]FeedbackRecord, len(s.state.Feedback)+1)
+	for existingKey, existing := range s.state.Feedback {
+		next.Feedback[existingKey] = existing
+	}
+	next.Feedback[key] = rec
+	if err := s.saveSnapshotLocked(next); err != nil {
+		return err
+	}
+	s.state = next
+	return nil
 }
 
 // UpsertRule adds or versions an approved policy rule; requires authorized=true.
@@ -149,8 +163,21 @@ func (s *Store) UpsertRule(authorized bool, rule PolicyRule) error {
 	} else if rule.Version <= 0 {
 		rule.Version = 1
 	}
-	s.state.Rules[rule.ID] = rule
-	return s.saveLocked()
+	if s.path == "" {
+		s.state.Rules[rule.ID] = rule
+		return nil
+	}
+	next := s.state
+	next.Rules = make(map[string]PolicyRule, len(s.state.Rules)+1)
+	for id, existing := range s.state.Rules {
+		next.Rules[id] = existing
+	}
+	next.Rules[rule.ID] = rule
+	if err := s.saveSnapshotLocked(next); err != nil {
+		return err
+	}
+	s.state = next
+	return nil
 }
 
 // RecordIncident stores a postmortem incident; requires authorized=true.
@@ -167,8 +194,19 @@ func (s *Store) RecordIncident(authorized bool, inc IncidentRecord) error {
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.state.Incidents = append(s.state.Incidents, inc)
-	return s.saveLocked()
+	if s.path == "" {
+		s.state.Incidents = append(s.state.Incidents, inc)
+		return nil
+	}
+	next := s.state
+	next.Incidents = make([]IncidentRecord, len(s.state.Incidents)+1)
+	copy(next.Incidents, s.state.Incidents)
+	next.Incidents[len(s.state.Incidents)] = inc
+	if err := s.saveSnapshotLocked(next); err != nil {
+		return err
+	}
+	s.state = next
+	return nil
 }
 
 // Delete removes a rule ID, feedback key, or incident ID; requires authorized=true.
@@ -178,33 +216,67 @@ func (s *Store) Delete(authorized bool, key string) (bool, error) {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+
 	removed := false
 	if _, ok := s.state.Rules[key]; ok {
-		delete(s.state.Rules, key)
 		removed = true
 	}
-	for k, fb := range s.state.Feedback {
-		if k == key || fb.Fingerprint == key {
-			delete(s.state.Feedback, k)
+	for feedbackKey, fb := range s.state.Feedback {
+		if feedbackKey == key || fb.Fingerprint == key {
 			removed = true
+			break
 		}
 	}
-	filtered := s.state.Incidents[:0]
 	for _, inc := range s.state.Incidents {
 		if inc.ID == key {
 			removed = true
-			continue
-		}
-		filtered = append(filtered, inc)
-	}
-	clear(s.state.Incidents[len(filtered):])
-	s.state.Incidents = filtered
-	if removed {
-		if err := s.saveLocked(); err != nil {
-			return false, err
+			break
 		}
 	}
-	return removed, nil
+	if !removed {
+		return false, nil
+	}
+
+	if s.path == "" {
+		deleteMemoryKey(&s.state, key)
+		return true, nil
+	}
+
+	next := Snapshot{
+		Feedback:  make(map[string]FeedbackRecord, len(s.state.Feedback)),
+		Rules:     make(map[string]PolicyRule, len(s.state.Rules)),
+		Incidents: make([]IncidentRecord, 0, len(s.state.Incidents)),
+	}
+	for feedbackKey, fb := range s.state.Feedback {
+		next.Feedback[feedbackKey] = fb
+	}
+	for id, rule := range s.state.Rules {
+		next.Rules[id] = rule
+	}
+	next.Incidents = append(next.Incidents, s.state.Incidents...)
+	deleteMemoryKey(&next, key)
+	if err := s.saveSnapshotLocked(next); err != nil {
+		return false, err
+	}
+	s.state = next
+	return true, nil
+}
+
+func deleteMemoryKey(state *Snapshot, key string) {
+	delete(state.Rules, key)
+	for feedbackKey, fb := range state.Feedback {
+		if feedbackKey == key || fb.Fingerprint == key {
+			delete(state.Feedback, feedbackKey)
+		}
+	}
+	filtered := state.Incidents[:0]
+	for _, inc := range state.Incidents {
+		if inc.ID != key {
+			filtered = append(filtered, inc)
+		}
+	}
+	clear(state.Incidents[len(filtered):])
+	state.Incidents = filtered
 }
 
 // Export returns a deep-enough copy of all stored memory records.
@@ -358,17 +430,40 @@ func feedbackKey(repo, fp string) string {
 	return strings.ToLower(repo) + "::" + fp
 }
 
-func (s *Store) saveLocked() error {
+func (s *Store) saveSnapshotLocked(snapshot Snapshot) error {
 	if s.path == "" {
 		return nil
 	}
-	raw, err := json.MarshalIndent(s.state, "", "  ")
+	raw, err := json.MarshalIndent(snapshot, "", "  ")
 	if err != nil {
 		return err
 	}
-	tmp := s.path + ".tmp"
-	if err := os.WriteFile(tmp, raw, 0o600); err != nil {
+	return writeSnapshot(s.path, raw)
+}
+
+func writeSnapshot(path string, raw []byte) error {
+	dir := filepath.Dir(path)
+	tmp, err := os.CreateTemp(dir, "."+filepath.Base(path)+".tmp-*")
+	if err != nil {
 		return err
 	}
-	return os.Rename(tmp, s.path)
+	tmpPath := tmp.Name()
+	defer os.Remove(tmpPath)
+
+	if err := tmp.Chmod(0o600); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if _, err := tmp.Write(raw); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Sync(); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	return os.Rename(tmpPath, path)
 }

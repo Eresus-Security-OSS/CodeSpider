@@ -2,6 +2,7 @@ package memory
 
 import (
 	"errors"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -9,6 +10,143 @@ import (
 	"github.com/Eresus-Security-OSS/CodeSpider/internal/evidence"
 )
 
+func TestRecordFeedbackSaveFailureLeavesStateUnchanged(t *testing.T) {
+	st, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	st.path = t.TempDir() + "/missing/memory.json"
+
+	if err := st.RecordFeedback(false, FeedbackRecord{Fingerprint: "denied", Status: "accepted"}); !errors.Is(err, ErrUnauthorizedMemoryMutation) {
+		t.Fatalf("unauthorized feedback error = %v", err)
+	}
+	err = st.RecordFeedback(true, FeedbackRecord{Fingerprint: "new-finding", Status: "accepted"})
+	if err == nil {
+		t.Fatal("RecordFeedback succeeded with an unavailable parent directory")
+	}
+	if got := st.Export().Feedback; len(got) != 0 {
+		t.Fatalf("feedback changed after failed save: %#v", got)
+	}
+}
+
+func TestDeleteSaveFailureLeavesAllMatchingKindsUnchanged(t *testing.T) {
+	st, err := Open("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, feedback := range []FeedbackRecord{
+		{Fingerprint: "shared", Repo: "acme/api", Status: "accepted"},
+		{Fingerprint: "other", Repo: "acme/api", Status: "accepted"},
+	} {
+		if err := st.RecordFeedback(true, feedback); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := st.UpsertRule(true, PolicyRule{ID: "shared", Instruction: "keep auth"}); err != nil {
+		t.Fatal(err)
+	}
+	for _, incident := range []IncidentRecord{
+		{ID: "shared", Summary: "matching"},
+		{ID: "other", Summary: "preserve"},
+	} {
+		if err := st.RecordIncident(true, incident); err != nil {
+			t.Fatal(err)
+		}
+	}
+	st.path = t.TempDir() + "/missing/memory.json"
+
+	removed, err := st.Delete(true, "shared")
+	if err == nil || removed {
+		t.Fatalf("Delete result = (%v, %v), want (false, error)", removed, err)
+	}
+	snapshot := st.Export()
+	if len(snapshot.Feedback) != 2 || len(snapshot.Rules) != 1 || len(snapshot.Incidents) != 2 {
+		t.Fatalf("state changed after failed delete: %#v", snapshot)
+	}
+	if _, ok := snapshot.Rules["shared"]; !ok {
+		t.Fatal("matching rule disappeared after failed delete")
+	}
+	if _, ok := snapshot.Feedback[feedbackKey("acme/api", "shared")]; !ok {
+		t.Fatal("matching feedback disappeared after failed delete")
+	}
+}
+func TestRecordIncidentSaveFailureLeavesStateUnchanged(t *testing.T) {
+	st, err := Open("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.RecordIncident(true, IncidentRecord{ID: "prior", Summary: "prior incident"}); err != nil {
+		t.Fatal(err)
+	}
+	st.path = t.TempDir() + "/missing/memory.json"
+
+	if err := st.RecordIncident(true, IncidentRecord{ID: "new", Summary: "new incident"}); err == nil {
+		t.Fatal("RecordIncident succeeded with an unavailable parent directory")
+	}
+	incidents := st.Export().Incidents
+	if len(incidents) != 1 || incidents[0].ID != "prior" {
+		t.Fatalf("incidents changed after failed save: %#v", incidents)
+	}
+}
+func TestUpsertRuleSaveFailureLeavesVersionUnchanged(t *testing.T) {
+	st, err := Open("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.UpsertRule(true, PolicyRule{ID: "review", Instruction: "check auth"}); err != nil {
+		t.Fatal(err)
+	}
+	st.path = t.TempDir() + "/missing/memory.json"
+
+	if err := st.UpsertRule(true, PolicyRule{ID: "review", Version: 1, Instruction: "check auth changes"}); err == nil {
+		t.Fatal("UpsertRule succeeded with an unavailable parent directory")
+	}
+	rules := st.Export().Rules
+	if len(rules) != 1 || rules["review"].Version != 1 || rules["review"].Instruction != "check auth" {
+		t.Fatalf("rule changed after failed save: %#v", rules)
+	}
+}
+func TestWriteSnapshotFailurePreservesExistingTarget(t *testing.T) {
+	dir := t.TempDir()
+	target := dir + "/memory.json"
+	if err := os.Mkdir(target, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	sentinel := target + "/sentinel"
+	if err := os.WriteFile(sentinel, []byte("old"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := writeSnapshot(target, []byte("new")); err == nil {
+		t.Fatal("writeSnapshot succeeded when rename target was a directory")
+	}
+	got, err := os.ReadFile(sentinel)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(got) != "old" {
+		t.Fatalf("existing target data = %q, want old", got)
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 1 || entries[0].Name() != "memory.json" {
+		t.Fatalf("temporary file was not removed after failure: %v", entries)
+	}
+
+	privateTarget := dir + "/private.json"
+	if err := writeSnapshot(privateTarget, []byte("snapshot")); err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Stat(privateTarget)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := info.Mode().Perm(); got != 0o600 {
+		t.Fatalf("snapshot permissions = %04o, want 0600", got)
+	}
+}
 func TestRelevantContextIncidentPathPrefixBoundaries(t *testing.T) {
 	st, err := Open(t.TempDir())
 	if err != nil {
@@ -25,10 +163,10 @@ func TestRelevantContextIncidentPathPrefixBoundaries(t *testing.T) {
 	}
 
 	tests := []struct {
-		name       string
-		changed    string
-		wantDB     bool
-		wantEmpty  bool
+		name      string
+		changed   string
+		wantDB    bool
+		wantEmpty bool
 	}{
 		{name: "sibling prefix is unrelated", changed: "pkg/dbbackup/file.go", wantEmpty: true},
 		{name: "descendant matches", changed: "pkg/db/query.go", wantDB: true, wantEmpty: true},
