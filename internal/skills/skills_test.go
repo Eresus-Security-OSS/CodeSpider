@@ -2,37 +2,38 @@ package skills
 
 import (
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
 
 func TestParseSkillRequiresFullFrontmatterDelimiters(t *testing.T) {
 	tests := []struct {
-		name    string
-		content string
-		wantBody string
+		name            string
+		content         string
+		wantBody        string
 		wantDescription string
 	}{
 		{
-			name:    "CRLF delimiters",
-			content: "---\r\ndescription: Parsed\r\n---\r\n# Markdown\r\n",
-			wantBody: "# Markdown",
+			name:            "CRLF delimiters",
+			content:         "---\r\ndescription: Parsed\r\n---\r\n# Markdown\r\n",
+			wantBody:        "# Markdown",
 			wantDescription: "Parsed",
 		},
 		{
-			name:    "delimiter suffix does not close frontmatter",
-			content: "---\ndescription: Parsed\n---text\n# Still frontmatter\n---\n# Markdown",
-			wantBody: "# Markdown",
+			name:            "delimiter suffix does not close frontmatter",
+			content:         "---\ndescription: Parsed\n---text\n# Still frontmatter\n---\n# Markdown",
+			wantBody:        "# Markdown",
 			wantDescription: "Parsed",
 		},
 		{
-			name:    "unclosed frontmatter keeps markdown intact",
-			content: "---\ndescription: Parsed\n---text\n# Markdown",
+			name:     "unclosed frontmatter keeps markdown intact",
+			content:  "---\ndescription: Parsed\n---text\n# Markdown",
 			wantBody: "---\ndescription: Parsed\n---text\n# Markdown",
 		},
 		{
-			name:    "invalid opening keeps markdown intact",
-			content: "---text\ndescription: Parsed\n---\n# Markdown",
+			name:     "invalid opening keeps markdown intact",
+			content:  "---text\ndescription: Parsed\n---\n# Markdown",
 			wantBody: "---text\ndescription: Parsed\n---\n# Markdown",
 		},
 	}
@@ -84,16 +85,50 @@ func TestLoadSelectedAndDiscoverAllBuiltinSkills(t *testing.T) {
 
 func TestSelectForPathsAutoActivatesMatchingSkills(t *testing.T) {
 	skillsDir := filepath.Join("..", "..", "skills")
-	selected, err := SelectForPaths(skillsDir, []string{"security"}, []string{"db/migrations/001.up.sql", "Dockerfile"})
+	selected, err := LoadSelected(skillsDir, []string{"testing", "migrations-db"})
 	if err != nil {
-		t.Fatalf("SelectForPaths failed: %v", err)
+		t.Fatal(err)
 	}
-	names := make(map[string]bool)
-	for _, sk := range selected {
-		names[sk.Name] = true
+
+	tests := []struct {
+		name  string
+		paths []string
+		want  []string
+	}{
+		{
+			name:  "contracts and deployment add to selected skills without duplicates",
+			paths: []string{"db/migrations/001.up.sql", "service/api/report.proto", "infra/docker/Dockerfile"},
+			want:  []string{"testing", "migrations-db", "api-contracts", "iac-supply-chain"},
+		},
+		{
+			name:  "nested manifest directory",
+			paths: []string{"packages/service/k8s/overlays/prod/service.yaml"},
+			want:  []string{"testing", "migrations-db", "iac-supply-chain"},
+		},
+		{
+			name:  "no substring matches",
+			paths: []string{"docs/using-go.mod.md", "app/notk8s/service.yaml", "api/messages.proto.md"},
+			want:  []string{"testing", "migrations-db"},
+		},
+		{
+			name: "paths unavailable",
+			want: []string{"testing", "migrations-db"},
+		},
 	}
-	if !names["security"] || !names["migrations-db"] || !names["iac-supply-chain"] {
-		t.Fatalf("expected security + migrations-db + iac-supply-chain, got %v", names)
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := SelectForPaths(skillsDir, selected, tt.paths)
+			if err != nil {
+				t.Fatal(err)
+			}
+			names := make([]string, 0, len(got))
+			for _, sk := range got {
+				names = append(names, sk.Name)
+			}
+			if !slices.Equal(names, tt.want) {
+				t.Fatalf("selected = %v, want %v", names, tt.want)
+			}
+		})
 	}
 }
 

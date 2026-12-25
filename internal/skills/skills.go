@@ -5,8 +5,10 @@ package skills
 import (
 	"fmt"
 	"os"
+	"path"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 
@@ -84,52 +86,50 @@ func DiscoverAll(dir string) ([]Skill, error) {
 	return LoadSelected(dir, names)
 }
 
-// SelectForPaths loads selectedNames plus any discovered skills whose Paths match changedPaths.
-func SelectForPaths(dir string, selectedNames, changedPaths []string) ([]Skill, error) {
-	loaded, err := LoadSelected(dir, selectedNames)
-	if err != nil {
-		return nil, err
-	}
+// SelectForPaths keeps selected skills first and adds matching skills from dir.
+func SelectForPaths(dir string, selected []Skill, changedPaths []string) ([]Skill, error) {
 	if len(changedPaths) == 0 || strings.TrimSpace(dir) == "" {
-		return loaded, nil
+		return selected, nil
 	}
-	all, discErr := DiscoverAll(dir)
-	if discErr != nil {
-		return loaded, nil
+	all, err := DiscoverAll(dir)
+	if err != nil {
+		return selected, err
 	}
-	seen := make(map[string]bool, len(loaded))
-	for _, sk := range loaded {
-		seen[sk.Name] = true
-	}
+	loaded := selected
 	for _, sk := range all {
-		if seen[sk.Name] || len(sk.Paths) == 0 {
+		if !matchesAnySkillPath(sk.Paths, changedPaths) ||
+			slices.ContainsFunc(loaded, func(s Skill) bool { return s.Name == sk.Name }) {
 			continue
 		}
-		if matchesAnySkillPath(sk.Paths, changedPaths) {
-			seen[sk.Name] = true
-			loaded = append(loaded, sk)
+		if len(loaded) == len(selected) {
+			loaded = slices.Clone(selected)
 		}
+		loaded = append(loaded, sk)
 	}
 	return loaded, nil
 }
 
 func matchesAnySkillPath(patterns, changedPaths []string) bool {
-	for _, cp := range changedPaths {
-		slash := strings.ToLower(filepath.ToSlash(cp))
-		base := strings.ToLower(filepath.Base(slash))
-		for _, pat := range patterns {
-			p := strings.ToLower(strings.TrimSpace(pat))
-			if p == "" {
+	for _, pat := range patterns {
+		p := strings.ToLower(strings.TrimSpace(pat))
+		if p == "" {
+			continue
+		}
+		directory := strings.HasSuffix(p, "/")
+		fullPath := strings.Contains(p, "/")
+		for _, changed := range changedPaths {
+			cp := strings.ToLower(filepath.ToSlash(changed))
+			if directory {
+				// Require whole directory components, not substring matches.
+				if strings.Contains("/"+cp, "/"+p) {
+					return true
+				}
 				continue
 			}
-			if ok, _ := filepath.Match(p, base); ok {
-				return true
+			if !fullPath {
+				cp = path.Base(cp)
 			}
-			if ok, _ := filepath.Match(p, slash); ok {
-				return true
-			}
-			clean := strings.Trim(p, "*")
-			if clean != "" && strings.Contains(slash, clean) {
+			if ok, _ := path.Match(p, cp); ok {
 				return true
 			}
 		}

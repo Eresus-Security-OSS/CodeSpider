@@ -4,8 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -15,6 +17,7 @@ import (
 	"github.com/Eresus-Security-OSS/CodeSpider/internal/gitea"
 	"github.com/Eresus-Security-OSS/CodeSpider/internal/llm"
 	"github.com/Eresus-Security-OSS/CodeSpider/internal/metrics"
+	"github.com/Eresus-Security-OSS/CodeSpider/internal/skills"
 	"github.com/Eresus-Security-OSS/CodeSpider/internal/store"
 	"github.com/Eresus-Security-OSS/CodeSpider/internal/workspace"
 )
@@ -50,7 +53,7 @@ func TestReviewSchedulerRoundRobinsRepositories(t *testing.T) {
 func TestReviewSchedulerSkipsBudgetBlockedRepo(t *testing.T) {
 	pool := NewPool(Config{Workers: 2, QueueSize: 4})
 	pool.budget = &reviewBudget{
-		day:       utcBudgetDay(time.Now()),
+		day:        utcBudgetDay(time.Now()),
 		tokenLimit: 1,
 		repos: map[string]reviewBudgetUsage{
 			"acme/a": {TokensUsed: 1},
@@ -330,6 +333,76 @@ func TestWorkerCollaboratorGateForFixAndExecuteSyncDryRun(t *testing.T) {
 	}
 	if alertSent.Load() {
 		t.Fatal("dry-run must not trigger alert webhook")
+	}
+}
+
+func TestWorkerRoutesChangedPathsIntoReviewPrompt(t *testing.T) {
+	skillDir := filepath.Join("..", "..", "skills")
+	defaults, err := skills.LoadSelected(skillDir, []string{"code-quality"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	playbooks, err := skills.LoadSelected(skillDir, []string{"iac-supply-chain", "migrations-db"})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	forge := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v1/repos/acme/app/pulls/7":
+			_ = json.NewEncoder(w).Encode(gitea.PullRequest{
+				Number: 7, State: "open", Head: gitea.BranchRef{Ref: "feat", SHA: "deadbeef"},
+			})
+		case "/api/v1/repos/acme/app/pulls/7.diff":
+			_, _ = w.Write([]byte("diff --git a/deploy/Dockerfile b/deploy/Dockerfile\n--- a/deploy/Dockerfile\n+++ b/deploy/Dockerfile\n@@ -1 +1 @@\n-USER 0\n+USER 10001\n"))
+		default:
+			t.Errorf("unexpected forge request: %s %s", r.Method, r.URL.Path)
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer forge.Close()
+
+	prompt := make(chan string, 1)
+	model := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Messages []llm.Message `json:"messages"`
+		}
+		if err := json.NewDecoder(io.LimitReader(r.Body, 128<<10)).Decode(&req); err != nil || len(req.Messages) == 0 {
+			t.Errorf("missing LLM request messages: %v", err)
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		select {
+		case prompt <- req.Messages[0].Content:
+		default:
+			t.Error("unexpected extra model request")
+		}
+		_, _ = w.Write([]byte(`{"choices":[{"message":{"role":"assistant","content":"Reviewed."}}]}`))
+	}))
+	defer model.Close()
+
+	pool := NewPool(Config{
+		Gitea: gitea.NewClient(forge.URL, "test-token"),
+		Agent: agent.NewRunner(llm.NewClient(model.URL, "test-key", "test-model", 2*time.Second), agent.Options{
+			SkillsDir: skillDir,
+			Skills:    defaults,
+		}),
+		Metrics: metrics.NewCollector(),
+	})
+	_, err = pool.ExecuteSync(context.Background(), gitea.ReviewTrigger{
+		Kind: "pr_review", DryRun: true, Owner: "acme", Repo: "app", PRNumber: 7,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case got := <-prompt:
+		if !strings.Contains(got, defaults[0].Body) || !strings.Contains(got, playbooks[0].Body) ||
+			strings.Contains(got, "### Skill: "+playbooks[1].Name) {
+			t.Fatal("Dockerfile review must receive the default and infrastructure playbooks, but not the migration playbook")
+		}
+	default:
+		t.Fatal("worker did not send a model request")
 	}
 }
 

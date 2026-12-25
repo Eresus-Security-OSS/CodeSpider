@@ -42,6 +42,7 @@ type ReviewTrigger struct {
 	MemoryContext      string
 	RepoInstructions   string
 	RepoSkills         []string
+	ChangedPaths       []string `json:"-"`
 	RepoModel          string
 	DiffLineCount      int
 }
