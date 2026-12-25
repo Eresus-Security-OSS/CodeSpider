@@ -551,8 +551,20 @@ func requireAdminToken(adminToken string, next http.HandlerFunc) http.HandlerFun
 }
 
 func serveSSE(w http.ResponseWriter, r *http.Request, broker *events.Broker) {
+	ticker := time.NewTicker(15 * time.Second)
+	defer ticker.Stop()
+	serveSSEWithHeartbeat(w, r, broker, ticker.C)
+}
+
+func serveSSEWithHeartbeat(w http.ResponseWriter, r *http.Request, broker *events.Broker, heartbeats <-chan time.Time) {
+	if r.Method != http.MethodGet {
+		w.Header().Set("Allow", http.MethodGet)
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
 	w.Header().Set("Content-Type", "text/event-stream")
-	w.Header().Set("Cache-Control", "no-cache")
+	w.Header().Set("Cache-Control", "no-cache, no-transform")
+	w.Header().Set("X-Accel-Buffering", "no")
 	w.Header().Set("Connection", "keep-alive")
 
 	flusher, ok := w.(http.Flusher)
@@ -565,10 +577,14 @@ func serveSSE(w http.ResponseWriter, r *http.Request, broker *events.Broker) {
 		return
 	}
 
+	prKey := r.URL.Query().Get("pr_key")
 	if r.URL.Query().Get("once") == "1" {
 		for _, ev := range broker.Recent() {
-			if b, err := json.Marshal(ev); err == nil {
-				_, _ = fmt.Fprintf(w, "data: %s\n\n", b)
+			if prKey != "" && ev.PRKey != prKey {
+				continue
+			}
+			if b, err := json.Marshal(ev); err == nil && !writeSSEFrame(w, fmt.Sprintf("data: %s\n\n", b)) {
+				return
 			}
 		}
 		flusher.Flush()
@@ -577,8 +593,11 @@ func serveSSE(w http.ResponseWriter, r *http.Request, broker *events.Broker) {
 
 	history, ch := broker.SubscribeWithHistory(r.Context())
 	for _, ev := range history {
-		if b, err := json.Marshal(ev); err == nil {
-			_, _ = fmt.Fprintf(w, "data: %s\n\n", b)
+		if prKey != "" && ev.PRKey != prKey {
+			continue
+		}
+		if b, err := json.Marshal(ev); err == nil && !writeSSEFrame(w, fmt.Sprintf("data: %s\n\n", b)) {
+			return
 		}
 	}
 	flusher.Flush()
@@ -586,16 +605,37 @@ func serveSSE(w http.ResponseWriter, r *http.Request, broker *events.Broker) {
 		select {
 		case <-r.Context().Done():
 			return
+		case <-heartbeats:
+			if !writeSSEFrame(w, ": keep-alive\n\n") {
+				return
+			}
+			flusher.Flush()
 		case ev, open := <-ch:
 			if !open {
 				return
 			}
+			if prKey != "" && ev.PRKey != prKey {
+				continue
+			}
 			if b, err := json.Marshal(ev); err == nil {
-				_, _ = fmt.Fprintf(w, "data: %s\n\n", b)
+				if !writeSSEFrame(w, fmt.Sprintf("data: %s\n\n", b)) {
+					return
+				}
 				flusher.Flush()
 			}
 		}
 	}
+}
+
+const sseWriteTimeout = 10 * time.Second
+
+func writeSSEFrame(w http.ResponseWriter, frame string) bool {
+	controller := http.NewResponseController(w)
+	if err := controller.SetWriteDeadline(time.Now().Add(sseWriteTimeout)); err != nil && !errors.Is(err, http.ErrNotSupported) {
+		return false
+	}
+	n, err := io.WriteString(w, frame)
+	return err == nil && n == len(frame)
 }
 
 func handleDryRun(w http.ResponseWriter, r *http.Request, pool *worker.Pool) {

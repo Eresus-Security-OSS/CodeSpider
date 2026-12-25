@@ -19,6 +19,8 @@ type sseTestWriter struct {
 	mu       sync.Mutex
 	flush    func(int)
 	flushes  int
+	writeErr error
+	status   int
 }
 
 func newSSETestWriter(flush func(int)) *sseTestWriter {
@@ -30,10 +32,13 @@ func (w *sseTestWriter) Header() http.Header { return w.header }
 func (w *sseTestWriter) Write(p []byte) (int, error) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
+	if w.writeErr != nil {
+		return 0, w.writeErr
+	}
 	return w.body.Write(p)
 }
 
-func (w *sseTestWriter) WriteHeader(int) {}
+func (w *sseTestWriter) WriteHeader(status int) { w.status = status }
 
 func (w *sseTestWriter) Flush() {
 	w.mu.Lock()
@@ -51,6 +56,148 @@ func (w *sseTestWriter) String() string {
 	return w.body.String()
 }
 
+type deadlineSSEWriter struct {
+	*sseTestWriter
+	deadline time.Time
+	err      error
+}
+
+func (w *deadlineSSEWriter) SetWriteDeadline(deadline time.Time) error {
+	w.deadline = deadline
+	return w.err
+}
+
+func TestServeSSERequiresGETAndDisablesBuffering(t *testing.T) {
+	writer := newSSETestWriter(nil)
+	req := httptest.NewRequest(http.MethodHead, "/events", nil)
+
+	serveSSEWithHeartbeat(writer, req, events.NewBroker(1), make(chan time.Time))
+
+	if writer.status != http.StatusMethodNotAllowed || writer.header.Get("Allow") != http.MethodGet {
+		t.Fatalf("HEAD should be rejected with Allow: GET; status=%d headers=%v", writer.status, writer.header)
+	}
+
+	writer = newSSETestWriter(nil)
+	req = httptest.NewRequest(http.MethodGet, "/events?once=1", nil)
+	serveSSEWithHeartbeat(writer, req, events.NewBroker(1), make(chan time.Time))
+	if writer.header.Get("Content-Type") != "text/event-stream" ||
+		writer.header.Get("Cache-Control") != "no-cache, no-transform" ||
+		writer.header.Get("X-Accel-Buffering") != "no" {
+		t.Fatalf("SSE transport headers missing: %v", writer.header)
+	}
+}
+func TestServeSSEPRKeyFilterCoversReplayAndLive(t *testing.T) {
+	broker := events.NewBroker(4)
+	broker.Publish(events.Event{PRKey: "repo#7", Type: "replay-match", Message: "keep"})
+	broker.Publish(events.Event{PRKey: "repo#8", Type: "replay-other", Message: "drop"})
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	writer := newSSETestWriter(func(flush int) {
+		switch flush {
+		case 1:
+			broker.Publish(events.Event{PRKey: "repo#7", Type: "live-match", Message: "keep"})
+			broker.Publish(events.Event{PRKey: "repo#70", Type: "live-prefix", Message: "drop"})
+		case 2:
+			cancel()
+		}
+	})
+	req := httptest.NewRequest("GET", "/events?pr_key=repo%237", nil).WithContext(ctx)
+	done := make(chan struct{})
+	go func() {
+		serveSSEWithHeartbeat(writer, req, broker, make(chan time.Time))
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		cancel()
+		<-done
+		t.Fatal("timed out waiting for filtered live events")
+	}
+	body := writer.String()
+	if !strings.Contains(body, `"type":"replay-match"`) || !strings.Contains(body, `"type":"live-match"`) {
+		t.Fatalf("matching replay/live events missing: %q", body)
+	}
+	for _, excluded := range []string{`"type":"replay-other"`, `"type":"live-prefix"`} {
+		if strings.Contains(body, excluded) {
+			t.Fatalf("nonmatching PR event leaked: %q", body)
+		}
+	}
+}
+
+func TestServeSSEOncePRKeyFilterIsExact(t *testing.T) {
+	broker := events.NewBroker(3)
+	broker.Publish(events.Event{PRKey: "repo#7", Type: "match"})
+	broker.Publish(events.Event{PRKey: "repo#70", Type: "prefix"})
+	writer := newSSETestWriter(nil)
+	req := httptest.NewRequest("GET", "/events?once=1&pr_key=repo%237", nil)
+
+	serveSSEWithHeartbeat(writer, req, broker, make(chan time.Time))
+
+	body := writer.String()
+	if !strings.Contains(body, `"type":"match"`) || strings.Contains(body, `"type":"prefix"`) {
+		t.Fatalf("once snapshot did not apply exact PR-key filter: %q", body)
+	}
+}
+func TestServeSSEBoundsNetworkWrites(t *testing.T) {
+	broker := events.NewBroker(1)
+	broker.Publish(events.Event{Type: "snapshot", Message: "one"})
+	writer := &deadlineSSEWriter{sseTestWriter: newSSETestWriter(nil)}
+	req := httptest.NewRequest("GET", "/events?once=1", nil)
+
+	serveSSEWithHeartbeat(writer, req, broker, make(chan time.Time))
+
+	if writer.deadline.Before(time.Now()) || writer.deadline.After(time.Now().Add(sseWriteTimeout)) {
+		t.Fatalf("write deadline not bounded: %v", writer.deadline)
+	}
+	if !strings.Contains(writer.String(), `"type":"snapshot"`) {
+		t.Fatalf("snapshot event not written: %q", writer.String())
+	}
+}
+
+func TestServeSSEStopsWhenSettingWriteDeadlineFails(t *testing.T) {
+	broker := events.NewBroker(1)
+	broker.Publish(events.Event{Type: "snapshot", Message: "one"})
+	writer := &deadlineSSEWriter{sseTestWriter: newSSETestWriter(nil), err: context.Canceled}
+	req := httptest.NewRequest("GET", "/events?once=1", nil)
+
+	serveSSEWithHeartbeat(writer, req, broker, make(chan time.Time))
+
+	if got := writer.String(); got != "" {
+		t.Fatalf("event was written after setting deadline failed: %q", got)
+	}
+}
+func TestServeSSEStopsAfterReplayWriteFailure(t *testing.T) {
+	broker := events.NewBroker(1)
+	broker.Publish(events.Event{Type: "replay", Message: "will fail"})
+	writer := newSSETestWriter(nil)
+	writer.writeErr = context.Canceled
+	req := httptest.NewRequest("GET", "/events", nil)
+
+	serveSSEWithHeartbeat(writer, req, broker, make(chan time.Time))
+
+	if got := writer.String(); got != "" {
+		t.Fatalf("stream continued after failed replay write: %q", got)
+	}
+}
+func TestServeSSEWritesInjectedKeepalive(t *testing.T) {
+	broker := events.NewBroker(1)
+	ctx, cancel := context.WithCancel(context.Background())
+	writer := newSSETestWriter(func(flush int) {
+		if flush == 2 {
+			cancel()
+		}
+	})
+	heartbeats := make(chan time.Time, 1)
+	heartbeats <- time.Unix(1, 0)
+	req := httptest.NewRequest("GET", "/events", nil).WithContext(ctx)
+
+	serveSSEWithHeartbeat(writer, req, broker, heartbeats)
+
+	if got := writer.String(); !strings.Contains(got, ": keep-alive\n\n") {
+		t.Fatalf("keepalive comment missing from stream: %q", got)
+	}
+}
 func TestServeSSEDeliversEventPublishedDuringInitialFlush(t *testing.T) {
 	broker := events.NewBroker(10)
 	broker.Publish(events.Event{Type: "existing", Message: "replayed"})

@@ -235,6 +235,7 @@ are not switched into pilot mode.
 | GET | `/status` | Service status and metrics JSON. |
 | GET | `/metrics` | Prometheus metrics exposition. |
 | GET | `/events` | Real-time SSE agent activity stream. |
+| GET | `/events?pr_key=owner%2Frepo%23123` | Real-time SSE stream filtered to an exact PR key; omitting `pr_key` streams all PRs. Add `once=1` for a finite replay snapshot. |
 | POST | `/api/dry-run` | Run a dry-run PR review without mutating the configured forge. |
 | GET | `/` | Live web dashboard and Dry-Run Playground (`/dashboard`). |
 
