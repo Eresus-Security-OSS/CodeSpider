@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Eresus-Security-OSS/CodeSpider/internal/security"
 	"github.com/Eresus-Security-OSS/CodeSpider/internal/workspace"
 )
 
@@ -163,6 +164,7 @@ func (a *PythonAnalyzer) analyzeWithPythonAST(ctx context.Context, rel string, r
 	runCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(runCtx, a.pythonBin, "-I", "-S", "-c", pythonASTHelper)
+	cmd.Env = security.SubprocessEnv()
 	cmd.Stdin = bytes.NewReader(raw)
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout

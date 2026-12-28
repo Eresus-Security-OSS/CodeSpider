@@ -120,11 +120,16 @@ tool calling.
 | :--- | :---: |
 | OpenAI | Yes |
 | OpenRouter | Yes |
+| [Infistar](docs/infistar.md) | Native (`llm.provider: infistar`); use a Chat Completions model with tools |
 | vLLM | Yes |
 | LiteLLM | Yes |
 | Custom OpenAI-compatible endpoint | Yes |
 
 Use a hosted provider or deploy a model on your own infrastructure.
+
+For Infistar, run `codespider providers infistar` for setup and
+`codespider providers infistar models` to list models available to your key.
+[Create an Infistar account (referral link)](https://www.infistar.cc/register?aff=IBRAHIMERESUSSEC&ref_source=link).
 
 ## Quick Start
 
@@ -296,6 +301,7 @@ When enabled, the agent can use:
 - [GitHub Setup Guide](docs/github-provider.md)
 - [Configuration Reference](docs/configuration.md)
 - [Review History API](docs/review-history-api.md)
+- [Infistar setup (English)](docs/infistar.md) · [Infistar kurulumu (Türkçe)](docs/infistar.tr.md)
 
 ## Development
 

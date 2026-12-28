@@ -16,6 +16,7 @@ import (
 	"github.com/Eresus-Security-OSS/CodeSpider/internal/codeintel"
 	"github.com/Eresus-Security-OSS/CodeSpider/internal/lang"
 	"github.com/Eresus-Security-OSS/CodeSpider/internal/policy"
+	"github.com/Eresus-Security-OSS/CodeSpider/internal/security"
 	"github.com/Eresus-Security-OSS/CodeSpider/internal/workspace"
 )
 
@@ -352,7 +353,7 @@ func SpeculativeMergeCheck(ctx context.Context, ws *workspace.Manager, owner, re
 		"merge", "--no-commit", "--no-ff", "--", prBSHA,
 	)
 	cmd.Dir = wtDir
-	cmd.Env = append(os.Environ(), "GIT_TERMINAL_PROMPT=0")
+	cmd.Env = append(security.SubprocessEnv(), "GIT_TERMINAL_PROMPT=0")
 	out, mergeErr := cmd.CombinedOutput()
 	if mergeErr == nil {
 		return MergeCheckResult{HasConflict: false, Detail: "clean speculative merge"}, nil

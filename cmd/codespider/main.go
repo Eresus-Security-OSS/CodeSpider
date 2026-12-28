@@ -21,7 +21,6 @@ import (
 	"os/signal"
 	"strconv"
 	"strings"
-	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -61,6 +60,8 @@ func main() {
 			os.Exit(runHealthcheckCLI(os.Args[2:]))
 		case "doctor":
 			os.Exit(runDoctorCLI(os.Args[2:], os.Stdout, os.Stderr))
+		case "providers":
+			os.Exit(runProvidersCLI(os.Args[2:], os.Stdout, os.Stderr))
 		case "example":
 			os.Exit(runExampleCLI(os.Args[2:], os.Stdout, os.Stderr))
 		case "review-local":
@@ -138,9 +139,11 @@ func main() {
 	wsManager := workspace.NewManager(cfg.DataDir, "").WithTokenProvider(gitToken).WithGitUsername(forgeGitUsername(cfg)).WithAllowedOrigin(forgeAPIURL(cfg))
 	wsManager.CleanupStaleWorktrees(ctx)
 
-	llmClient := llm.NewClient(cfg.LLMBaseURL, cfg.LLMAPIKey, cfg.LLMModel, cfg.LLMTimeout).
-		WithRetry(cfg.LLMMaxRetries, time.Second).
-		WithReasoningEffort(cfg.LLMReasoningEffort)
+	llmClient, err := cfg.NewLLMClient()
+	if err != nil {
+		logger.Error("failed to configure LLM provider", "err", err)
+		os.Exit(1)
+	}
 
 	runner := agent.NewRunner(llmClient, agent.Options{
 		MaxSteps:            cfg.AgentMaxSteps,
@@ -190,9 +193,6 @@ func main() {
 		Logger: logger,
 	})
 
-	var cfgPtr atomic.Pointer[config.Config]
-	cfgPtr.Store(&cfg)
-
 	restored, err := pool.RestoreReviewQueue(cfg.DataDir, forgeAPIURL(cfg))
 	if err != nil {
 		logger.Error("failed to open review queue", "err", err)
@@ -225,6 +225,7 @@ func main() {
 	signal.Notify(sighupCh, syscall.SIGHUP)
 	defer signal.Stop(sighupCh)
 	go func() {
+		fastModel := cfg.LLMFastModel
 		for {
 			select {
 			case <-ctx.Done():
@@ -241,8 +242,12 @@ func main() {
 					logger.Warn("SIGHUP skill reload failed, keeping existing skills", "err", skErr)
 					newSkills = nil
 				}
-				cfgPtr.Store(&newCfg)
-				runner.UpdateFullOptions(newSkills, newCfg.AgentMaxSteps, newCfg.AgentMaxTokens, newCfg.LLMFastModel, newCfg.AgentAdversarialSecurity)
+				if (cfg.LLMProvider != llm.InfistarID && newCfg.LLMProvider != llm.InfistarID) || cfg.SameLLMConnection(newCfg) {
+					fastModel = newCfg.LLMFastModel
+				} else {
+					logger.Warn("LLM connection and primary model changes require a restart; keeping existing model routing")
+				}
+				runner.UpdateFullOptions(newSkills, newCfg.AgentMaxSteps, newCfg.AgentMaxTokens, fastModel, newCfg.AgentAdversarialSecurity)
 				pool.UpdateRuntimeConfig(newCfg.StickySummary, newCfg.AlertWebhookURL, newCfg.AllowSameOwnerCrossRepo, newCfg.CrossRepoAllowlist)
 				auditLog.Log(audit.Event{Action: "config_reload", Decision: "allow", Reason: fmt.Sprintf("reloaded %d skills", len(newSkills))})
 				eventBroker.Publish(events.Event{
@@ -262,7 +267,7 @@ func main() {
 	}
 	srv := &http.Server{
 		Addr:              cfg.ListenAddr,
-		Handler:           buildHTTPHandler(cfg, pool, st, metricsCollector, eventBroker, memStore, auditLog, orgGraph, updateMonitor, pilots, lifecycle),
+		Handler:           buildHTTPHandler(cfg, pool, st, metricsCollector, eventBroker, memStore, auditLog, orgGraph, updateMonitor, pilots, lifecycle, llmClient),
 		ReadHeaderTimeout: 10 * time.Second,
 	}
 
@@ -287,7 +292,7 @@ func main() {
 	logger.Info("CodeSpider stopped cleanly")
 }
 
-func buildHTTPHandler(cfg config.Config, pool *worker.Pool, st *store.Store, mc *metrics.Collector, broker *events.Broker, mem *memory.Store, auditLog *audit.Logger, orgGraph *orggraph.Graph, updates *update.Monitor, pilots *pilot.Store, lifecycle *daemonLifecycle) http.Handler {
+func buildHTTPHandler(cfg config.Config, pool *worker.Pool, st *store.Store, mc *metrics.Collector, broker *events.Broker, mem *memory.Store, auditLog *audit.Logger, orgGraph *orggraph.Graph, updates *update.Monitor, pilots *pilot.Store, lifecycle *daemonLifecycle, modelClient *llm.Client) http.Handler {
 	mux := http.NewServeMux()
 	registerOperationsAPI(mux, cfg.AdminToken, apiDeps{
 		pool:      pool,
@@ -344,6 +349,7 @@ func buildHTTPHandler(cfg config.Config, pool *worker.Pool, st *store.Store, mc 
 		}
 		payload := map[string]any{
 			"version":                  buildVersion(),
+			"llm_provider":             cfg.LLMProviderName(),
 			"model":                    cfg.LLMModel,
 			"workers":                  cfg.Workers,
 			"active_jobs":              active,
@@ -358,6 +364,9 @@ func buildHTTPHandler(cfg config.Config, pool *worker.Pool, st *store.Store, mc 
 		}
 		if updates != nil {
 			payload["update"] = updates.Status()
+		}
+		if cfg.LLMProvider == llm.InfistarID && modelClient != nil {
+			payload["infistar_usage"] = modelClient.InfistarStats()
 		}
 		_ = json.NewEncoder(w).Encode(payload)
 	}))

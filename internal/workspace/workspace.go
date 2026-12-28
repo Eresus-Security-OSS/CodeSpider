@@ -17,6 +17,8 @@ import (
 	"sort"
 	"strings"
 	"sync"
+
+	"github.com/Eresus-Security-OSS/CodeSpider/internal/security"
 )
 
 const maxDiffBytes = 5 << 20
@@ -708,7 +710,7 @@ func (m *Manager) hardenedGitArgs(extraArgs ...string) []string {
 }
 
 func (m *Manager) gitEnv() []string {
-	return append(os.Environ(),
+	return append(security.SubprocessEnv(),
 		"GIT_TERMINAL_PROMPT=0",
 		"GIT_CONFIG_NOSYSTEM=1",
 		"GIT_ATTR_NOSYSTEM=1",

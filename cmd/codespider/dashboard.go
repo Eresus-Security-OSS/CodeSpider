@@ -352,7 +352,9 @@ async function refresh() {
     if (!res.ok) throw new Error("HTTP " + res.status);
     const data = await res.json();
     const m = data.metrics || {};
-    document.getElementById("meta-model").textContent = data.model || "-";
+    document.getElementById("meta-model").textContent = data.llm_provider === "Infistar" && data.model
+      ? data.llm_provider + " / " + data.model
+      : (data.model || "-");
     document.getElementById("meta-workers").textContent = String(data.workers || 0);
     document.getElementById("meta-uptime").textContent = fmtUptime(m.uptime_seconds || 0);
     document.getElementById("m-active").textContent = String(data.active_jobs || 0);

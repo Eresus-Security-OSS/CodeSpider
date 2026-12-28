@@ -57,6 +57,7 @@ type DryRunResult struct {
 	BlueTeamRefuted int                   `json:"blue_team_refuted"`
 	SuppressedCount int                   `json:"suppressed_count,omitempty"`
 	DurationMs      int64                 `json:"duration_ms"`
+	preventReplay   bool
 }
 
 // Pool processes normalized forge triggers concurrently with per-PR superseding.
@@ -767,12 +768,12 @@ func (p *Pool) handleTrigger(parentCtx context.Context, workerID int, job queued
 	}
 	for attempt := 1; parentCtx.Err() == nil; attempt++ {
 		var err error
+		var result DryRunResult
 		ready := true
 		if job.recovered || attempt > 1 {
 			ready, err = p.refreshRecoveredReview(parentCtx, &t)
 		}
 		if ready {
-			var result DryRunResult
 			result, err = p.runJob(parentCtx, workerID, t)
 			tokens += result.TokensUsed
 			if err == nil && tracked && p.store != nil && p.store.IsAlreadyReviewed(store.PRKey(t.Owner, t.Repo, t.PRNumber), t.HeadSHA) {
@@ -782,7 +783,7 @@ func (p *Pool) handleTrigger(parentCtx context.Context, workerID int, job queued
 		if tracked && (ready || err != nil) && parentCtx.Err() == nil {
 			p.observeUpstream(err)
 		}
-		if !tracked || p.spool == nil || !retryableReviewError(err) || parentCtx.Err() != nil {
+		if !tracked || p.spool == nil || !canReplayReview(result, err) || parentCtx.Err() != nil {
 			return
 		}
 		if attempt == 3 {
@@ -1274,6 +1275,7 @@ func (p *Pool) runJob(parentCtx context.Context, workerID int, t gitea.ReviewTri
 	agentStart := time.Now()
 	res, err := p.agent.Run(jobCtx, t, reg)
 	out.TokensUsed = res.TokensUsed
+	out.preventReplay = res.PreventAutomaticReplay
 	if err != nil {
 		if !t.DryRun {
 			stage, reason := reviewStageAgent, reviewReasonReviewFailed

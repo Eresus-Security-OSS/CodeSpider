@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"math"
 	"strings"
 	"sync"
 
@@ -36,16 +37,17 @@ type Options struct {
 
 // RunResult summarizes a completed agent run.
 type RunResult struct {
-	StepsUsed       int
-	TokensUsed      int
-	InlineComments  int
-	BlueTeamRefuted int
-	Submitted       bool
-	HasCritical     bool
-	ModelUsed       string
-	Verdict         string
-	Summary         string
-	FinalText       string
+	StepsUsed              int
+	TokensUsed             int
+	PreventAutomaticReplay bool
+	InlineComments         int
+	BlueTeamRefuted        int
+	Submitted              bool
+	HasCritical            bool
+	ModelUsed              string
+	Verdict                string
+	Summary                string
+	FinalText              string
 }
 
 // Runner executes the tool-calling agent loop for a single PR trigger.
@@ -160,12 +162,13 @@ func (r *Runner) Run(ctx context.Context, trigger gitea.ReviewTrigger, reg *tool
 			Message: fmt.Sprintf("Step %d/%d", step, opts.MaxSteps),
 		})
 
+		res.PreventAutomaticReplay = activeLLM.IsInfistar()
 		resp, err := activeLLM.Chat(ctx, messages, reg.Definitions())
 		if err != nil {
 			return res, fmt.Errorf("step %d llm call: %w", step, err)
 		}
 		res.StepsUsed = step
-		res.TokensUsed += resp.Usage.TotalTokens
+		res.TokensUsed = accountTokens(res.TokensUsed, resp)
 		messages = append(messages, resp.Message)
 
 		if len(resp.Message.ToolCalls) == 0 {
@@ -221,7 +224,7 @@ func (r *Runner) Run(ctx context.Context, trigger gitea.ReviewTrigger, reg *tool
 
 	if ctx.Err() == nil && adversarialActive && reg.State.CommentCount() > 0 {
 		btTokens, refuted := r.runBlueTeamVerification(ctx, activeLLM, trigger, reg, opts.Events)
-		res.TokensUsed += btTokens
+		res.TokensUsed = addTokenCount(res.TokensUsed, btTokens)
 		res.BlueTeamRefuted = refuted
 	}
 
@@ -242,6 +245,17 @@ func (r *Runner) Run(ctx context.Context, trigger gitea.ReviewTrigger, reg *tool
 		Message: fmt.Sprintf("Finished (%d comments, %d refuted, %d tokens)", res.InlineComments, res.BlueTeamRefuted, res.TokensUsed),
 	})
 	return res, nil
+}
+
+func accountTokens(total int, resp llm.ChatResponse) int {
+	if !resp.TotalTokensReported && resp.PromptTokensReported && resp.CompletionTokensReported {
+		return addTokenCount(addTokenCount(total, resp.Usage.PromptTokens), resp.Usage.CompletionTokens)
+	}
+	return addTokenCount(total, resp.Usage.TotalTokens)
+}
+
+func addTokenCount(total, count int) int {
+	return total + max(0, min(count, math.MaxInt-total))
 }
 
 func (r *Runner) resolveSkills(trigger gitea.ReviewTrigger, opts Options) []skills.Skill {

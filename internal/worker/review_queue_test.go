@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/Eresus-Security-OSS/CodeSpider/internal/gitea"
+	"github.com/Eresus-Security-OSS/CodeSpider/internal/llm"
 	"github.com/Eresus-Security-OSS/CodeSpider/internal/metrics"
 	"github.com/Eresus-Security-OSS/CodeSpider/internal/store"
 )
@@ -303,6 +304,37 @@ func TestReviewQueueFiltersRecoveredPRsBeforeSideEffects(t *testing.T) {
 			}
 			restorePool(t, dir, forge.URL, cfg, 0)
 		})
+	}
+}
+
+func TestReviewQueueDoesNotReplayPotentiallyBilledInference(t *testing.T) {
+	for _, err := range []error{
+		fmt.Errorf("job timed out after invoking the model: %w", context.DeadlineExceeded),
+		&gitea.HTTPError{Code: http.StatusServiceUnavailable},
+	} {
+		if !canReplayReview(DryRunResult{}, err) {
+			t.Fatal("a timeout or forge 503 before billable model work should remain retryable")
+		}
+		if canReplayReview(DryRunResult{preventReplay: true}, err) {
+			t.Fatal("a review with a potentially billed turn must not be automatically replayed")
+		}
+	}
+}
+
+func TestReviewQueueObservesInfistarRateLimitWithoutReplaying(t *testing.T) {
+	var p Pool
+	err := &llm.InfistarHTTPError{StatusCode: http.StatusTooManyRequests}
+	p.observeUpstream(err)
+	if p.opsFailures.Load() != 1 || canReplayReview(DryRunResult{preventReplay: true}, err) {
+		t.Fatal("provider rate limit should be visible without re-running the review")
+	}
+	p.observeUpstream(&llm.InfistarHTTPError{StatusCode: http.StatusUnauthorized})
+	if p.opsFailures.Load() != 1 {
+		t.Fatal("invalid credentials are not a transient outage")
+	}
+	p.observeUpstream(nil)
+	if p.opsFailures.Load() != 0 {
+		t.Fatal("successful review did not clear the outage streak")
 	}
 }
 

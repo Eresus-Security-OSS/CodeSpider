@@ -45,14 +45,16 @@ type Config struct {
 	GitHubBotUsername         string
 	GitHubRepos               []string
 
-	LLMBaseURL    string
-	LLMAPIKey     string
-	LLMModel      string
-	LLMFastModel  string
-	LLMTimeout    time.Duration
-	LLMMaxRetries int
-	// LLMReasoningEffort, when set, is sent as `reasoning_effort` on every chat request
-	// (none|minimal|low|medium|high). Empty omits the field.
+	LLMProvider        string
+	LLMBaseURL         string
+	LLMAPIKey          string
+	LLMModel           string
+	LLMFastModel       string
+	LLMTimeout         time.Duration
+	LLMMaxRetries      int
+	LLMStream          bool
+	LLMMaxOutputTokens int
+	infistarKeyFile    string
 	LLMReasoningEffort string
 
 	AgentMaxSteps             int
@@ -98,6 +100,7 @@ func Default() Config {
 		IgnoreBotPRs:              true,
 		StickySummary:             true,
 		RequireCollaboratorForFix: true,
+		LLMProvider:               LLMProviderCompatible,
 		LLMBaseURL:                "https://api.openai.com/v1",
 		LLMModel:                  "gpt-5",
 		LLMTimeout:                120 * time.Second,
@@ -149,6 +152,29 @@ func LoadStrictFromFile(path string) (Config, error) {
 }
 
 func loadFromFile(path string, strict bool) (Config, error) {
+	cfg, err := readConfigFile(path, strict)
+	if err != nil {
+		return Config{}, err
+	}
+	if err := cfg.Validate(); err != nil {
+		return Config{}, err
+	}
+	return cfg, nil
+}
+
+// LoadLLMFromFile validates the model setup without requiring a forge account.
+func LoadLLMFromFile(path string) (Config, error) {
+	cfg, err := readConfigFile(path, false)
+	if err != nil {
+		return Config{}, err
+	}
+	if err := cfg.validateLLM(false); err != nil {
+		return Config{}, err
+	}
+	return cfg, nil
+}
+
+func readConfigFile(path string, strict bool) (Config, error) {
 	f, err := os.Open(path)
 	if err != nil {
 		return Config{}, fmt.Errorf("read config %s: %w", path, err)
@@ -173,8 +199,7 @@ func loadFromFile(path string, strict bool) (Config, error) {
 	cfg.ForgeProvider = strings.ToLower(strings.TrimSpace(cfg.ForgeProvider))
 	cfg.LLMBaseURL = strings.TrimRight(cfg.LLMBaseURL, "/")
 	cfg.LogLevel = strings.ToLower(strings.TrimSpace(cfg.LogLevel))
-
-	if err := cfg.Validate(); err != nil {
+	if err := cfg.loadLLMCredential(); err != nil {
 		return Config{}, err
 	}
 	return cfg, nil
@@ -212,15 +237,7 @@ func (c Config) Validate() error {
 	default:
 		errs = append(errs, fmt.Errorf("forge.provider must be gitea or github, got %q", c.ForgeProvider))
 	}
-	if c.LLMBaseURL == "" {
-		errs = append(errs, errors.New("llm.base_url is required"))
-	}
-	if c.LLMModel == "" {
-		errs = append(errs, errors.New("llm.model is required"))
-	}
-	if c.LLMMaxRetries < 0 {
-		errs = append(errs, fmt.Errorf("llm.max_retries must be >= 0, got %d", c.LLMMaxRetries))
-	}
+	errs = append(errs, c.validateLLM(true))
 	if c.Workers < 1 {
 		errs = append(errs, fmt.Errorf("daemon.workers must be >= 1, got %d", c.Workers))
 	}
@@ -232,11 +249,6 @@ func (c Config) Validate() error {
 	}
 	if c.AgentMaxSteps < 1 {
 		errs = append(errs, fmt.Errorf("agent.max_steps must be >= 1, got %d", c.AgentMaxSteps))
-	}
-	switch c.LLMReasoningEffort {
-	case "", "none", "minimal", "low", "medium", "high":
-	default:
-		errs = append(errs, fmt.Errorf("llm.reasoning_effort must be one of none, minimal, low, medium, high, got %q", c.LLMReasoningEffort))
 	}
 	if c.AgentJobTimeout < 30*time.Second || c.AgentJobTimeout > 2*time.Hour {
 		errs = append(errs, fmt.Errorf("agent.job_timeout_seconds must be between 30 and 7200, got %s", c.AgentJobTimeout))
@@ -263,6 +275,7 @@ func parseYAMLMode(content string, cfg *Config, strict bool) error {
 	if strict {
 		seenFields = make(map[string]int)
 	}
+	llmBaseSet, llmModelSet := false, false
 
 	for lineNo, rawLine := range lines {
 		cleaned := stripComment(rawLine)
@@ -418,7 +431,10 @@ func parseYAMLMode(content string, cfg *Config, strict bool) error {
 		if err := applyField(fullKey, val, cfg); err != nil {
 			return fmt.Errorf("line %d (%s): %w", lineNo+1, fullKey, err)
 		}
+		llmBaseSet = llmBaseSet || fullKey == "llm.base_url"
+		llmModelSet = llmModelSet || fullKey == "llm.model"
 	}
+	cfg.applyLLMDefaults(llmBaseSet, llmModelSet)
 	return nil
 }
 
@@ -437,7 +453,7 @@ func knownConfigField(key string) bool {
 		"server.listen_addr", "listen_addr", "server.admin_token", "admin_token",
 		"gitea.base_url", "gitea.token", "gitea.webhook_secret", "gitea.bot_username", "gitea.repos", "gitea.allow_unsigned_webhooks", "gitea.allow_same_owner_cross_repo", "gitea.cross_repo_allowlist", "gitea.skip_draft_prs", "gitea.ignore_bot_prs", "gitea.sticky_summary", "gitea.require_collaborator_for_fix",
 		"github.api_url", "github.base_url", "github.token", "github.app_id", "github.installation_id", "github.app_private_key_path", "github.webhook_secret", "github.bot_username", "github.repos",
-		"llm.base_url", "llm.api_key", "llm.model", "llm.fast_model", "llm.timeout_seconds", "llm.max_retries", "llm.reasoning_effort",
+		"llm.provider", "llm.base_url", "llm.api_key", "llm.infistar_api_key_file", "llm.stream", "llm.max_output_tokens", "llm.model", "llm.fast_model", "llm.timeout_seconds", "llm.max_retries", "llm.reasoning_effort",
 		"agent.job_timeout_seconds", "agent.max_steps", "agent.max_tokens_per_run", "agent.skills_dir", "agent.default_skills", "agent.enable_write", "agent.adversarial_security", "agent.enable_proof_of_bug",
 		"sandbox.mode", "sandbox.runtime", "sandbox.image", "sandbox.require_image_digest",
 		"ops.telemetry_file", "ops.allow_llm_telemetry_sharing", "alert.webhook_url", "alert.ops_interval_seconds", "alert.ops_queue_age_seconds", "alert.ops_upstream_streak",
@@ -633,27 +649,40 @@ func applyField(fullKey, rawVal string, cfg *Config) error {
 		cfg.GitHubBotUsername = val
 	case "github.repos":
 		cfg.GitHubRepos = parseInlineList(rawVal)
+	case "llm.provider":
+		cfg.LLMProvider = strings.ToLower(strings.TrimSpace(val))
 	case "llm.base_url":
 		cfg.LLMBaseURL = val
 	case "llm.api_key":
 		cfg.LLMAPIKey = val
+	case "llm.infistar_api_key_file":
+		cfg.infistarKeyFile = val
+	case "llm.stream":
+		b, err := strconv.ParseBool(val)
+		if err != nil {
+			return errors.New("expected a boolean")
+		}
+		cfg.LLMStream = b
+	case "llm.max_output_tokens":
+		n, err := strconv.Atoi(val)
+		if err != nil || n < 0 || n > 1_000_000 {
+			return errors.New("expected an integer between 0 and 1000000")
+		}
+		cfg.LLMMaxOutputTokens = n
 	case "llm.model":
 		cfg.LLMModel = val
 	case "llm.fast_model":
 		cfg.LLMFastModel = val
 	case "llm.timeout_seconds":
 		n, err := strconv.ParseInt(val, 10, 64)
-		if err != nil {
-			return fmt.Errorf("llm.timeout_seconds: %w", err)
-		}
-		if n <= 0 || n > maxReconcileIntervalSeconds {
-			return fmt.Errorf("llm.timeout_seconds must be between 1 and %d, got %d", maxReconcileIntervalSeconds, n)
+		if err != nil || n <= 0 || n > maxReconcileIntervalSeconds {
+			return fmt.Errorf("llm.timeout_seconds must be an integer between 1 and %d", maxReconcileIntervalSeconds)
 		}
 		cfg.LLMTimeout = time.Duration(n) * time.Second
 	case "llm.max_retries":
 		n, err := strconv.Atoi(val)
 		if err != nil {
-			return err
+			return errors.New("expected an integer retry count")
 		}
 		cfg.LLMMaxRetries = n
 	case "llm.reasoning_effort":

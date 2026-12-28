@@ -88,9 +88,11 @@ func runReviewCLI(args []string) int {
 		return 1
 	}
 	wsManager := workspace.NewManager(cfg.DataDir, "").WithTokenProvider(gitToken).WithGitUsername(forgeGitUsername(cfg)).WithAllowedOrigin(forgeAPIURL(cfg))
-	llmClient := llm.NewClient(cfg.LLMBaseURL, cfg.LLMAPIKey, cfg.LLMModel, cfg.LLMTimeout).
-		WithRetry(cfg.LLMMaxRetries, time.Second).
-		WithReasoningEffort(cfg.LLMReasoningEffort)
+	llmClient, err := cfg.NewLLMClient()
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "LLM provider configuration error: %v\n", err)
+		return 1
+	}
 
 	runner := agent.NewRunner(llmClient, agent.Options{
 		MaxSteps:            cfg.AgentMaxSteps,
@@ -169,6 +171,25 @@ func runReviewCLI(args []string) int {
 
 	fmt.Printf("PR: %s | Model: %s | Verdict: %s | Steps: %d | Tokens: %d | Refuted: %d | Suppressed: %d\n",
 		res.PRKey, res.Model, res.Verdict, res.StepsUsed, res.TokensUsed, res.BlueTeamRefuted, res.SuppressedCount)
+	if cfg.LLMProvider == llm.InfistarID && !*offline {
+		stats := llmClient.InfistarStats()
+		count := func(tokens, samples int64) string {
+			if samples == 0 {
+				return "not reported"
+			}
+			return strconv.FormatInt(tokens, 10)
+		}
+		fmt.Printf("Infistar token usage: input %s, output %s, total %s\n",
+			count(stats.PromptTokens, stats.PromptTokenSamples),
+			count(stats.CompletionTokens, stats.CompletionTokenSamples),
+			count(stats.TotalTokens, stats.TotalTokenSamples))
+		if stats.UnknownUsageResponses > 0 {
+			fmt.Printf("Infistar responses without reported usage: %d\n", stats.UnknownUsageResponses)
+		}
+		if stats.CacheHitResponses+stats.CacheMissResponses > 0 {
+			fmt.Printf("Infistar cached input: %d tokens (%d hits, %d misses with reported cache usage)\n", stats.CachedTokens, stats.CacheHitResponses, stats.CacheMissResponses)
+		}
+	}
 	if len(res.SecretFindings) > 0 {
 		fmt.Printf("\nSecret Scan Alerts (%d):\n", len(res.SecretFindings))
 		for _, f := range res.SecretFindings {

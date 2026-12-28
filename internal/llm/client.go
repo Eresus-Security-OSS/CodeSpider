@@ -21,12 +21,19 @@ type Client struct {
 	maxRetries      int
 	retryBaseDelay  time.Duration
 	reasoningEffort string
+	infistar        *infistarState
 }
+
+const (
+	defaultTimeout        = 120 * time.Second
+	defaultMaxRetries     = 2
+	defaultRetryBaseDelay = time.Second
+)
 
 // NewClient creates a new LLM client with default retry settings.
 func NewClient(baseURL, apiKey, model string, timeout time.Duration) *Client {
 	if timeout <= 0 {
-		timeout = 120 * time.Second
+		timeout = defaultTimeout
 	}
 	return &Client{
 		baseURL: strings.TrimRight(baseURL, "/"),
@@ -35,8 +42,8 @@ func NewClient(baseURL, apiKey, model string, timeout time.Duration) *Client {
 		httpClient: &http.Client{
 			Timeout: timeout,
 		},
-		maxRetries:     2,
-		retryBaseDelay: time.Second,
+		maxRetries:     defaultMaxRetries,
+		retryBaseDelay: defaultRetryBaseDelay,
 	}
 }
 
@@ -52,11 +59,14 @@ func (c *Client) WithRetry(maxRetries int, baseDelay time.Duration) *Client {
 	return c
 }
 
-// WithReasoningEffort sends `reasoning_effort` with every chat request. An empty value omits it.
+// WithReasoningEffort sets `reasoning_effort`; an empty value omits it.
+// For native Infistar, it applies only to the configured primary model.
 // Reasoning-capable local models (for example Qwen via Ollama) can spend most of a review in
 // hidden thinking tokens, so "none" or "low" can make slow hardware practical.
 func (c *Client) WithReasoningEffort(effort string) *Client {
-	c.reasoningEffort = strings.TrimSpace(effort)
+	if c.infistar == nil || c.model == c.infistar.primaryModel {
+		c.reasoningEffort = strings.TrimSpace(effort)
+	}
 	return c
 }
 
@@ -66,13 +76,20 @@ func (c *Client) Model() string {
 }
 
 // WithModel returns a shallow copy of Client configured with model (or c if empty/unchanged).
+// An invalid native model leaves the copy unable to chat rather than using a different model.
 func (c *Client) WithModel(model string) *Client {
-	model = strings.TrimSpace(model)
+	if c.infistar == nil {
+		model = strings.TrimSpace(model)
+	}
 	if model == "" || model == c.model {
 		return c
 	}
 	cp := *c
-	cp.model = model
+	if c.infistar != nil && validateInfistarModel(model, c.apiKey) != nil {
+		cp.model = ""
+	} else {
+		cp.model = model
+	}
 	return &cp
 }
 
@@ -112,29 +129,84 @@ type FunctionDefinition struct {
 
 // Usage captures token consumption returned by the LLM provider.
 type Usage struct {
-	PromptTokens     int `json:"prompt_tokens"`
-	CompletionTokens int `json:"completion_tokens"`
-	TotalTokens      int `json:"total_tokens"`
+	PromptTokens        int                  `json:"prompt_tokens"`
+	CompletionTokens    int                  `json:"completion_tokens"`
+	TotalTokens         int                  `json:"total_tokens"`
+	PromptTokensDetails *PromptTokensDetails `json:"prompt_tokens_details,omitempty"`
 }
 
-// ChatResponse holds the assistant message and token usage.
+// PromptTokensDetails distinguishes an unreported cache count from an explicit zero.
+type PromptTokensDetails struct {
+	CachedTokens *int `json:"cached_tokens,omitempty"`
+}
+
+// ChatResponse holds the assistant turn and timings observed by the client.
 type ChatResponse struct {
-	Message Message
-	Usage   Usage
+	Message                  Message
+	Usage                    Usage
+	UsageReported            bool
+	PromptTokensReported     bool
+	CompletionTokensReported bool
+	TotalTokensReported      bool
+	TimeToFirstToken         time.Duration
+	Duration                 time.Duration
+}
+
+// ChatOptions controls features explicitly confirmed for the selected model.
+type ChatOptions struct {
+	JSONMode        bool
+	DisableThinking bool // Infistar routes that accept the DeepSeek thinking toggle.
+}
+
+type chatResponseFormat struct {
+	Type string `json:"type"`
+}
+
+type chatThinking struct {
+	Type string `json:"type"`
 }
 
 type chatRequest struct {
-	Model           string           `json:"model"`
-	Messages        []Message        `json:"messages"`
-	Tools           []ToolDefinition `json:"tools,omitempty"`
-	ReasoningEffort string           `json:"reasoning_effort,omitempty"`
+	Model           string              `json:"model"`
+	Messages        []Message           `json:"messages"`
+	Tools           []ToolDefinition    `json:"tools,omitempty"`
+	ReasoningEffort string              `json:"reasoning_effort,omitempty"`
+	Stream          bool                `json:"stream,omitempty"`
+	MaxTokens       int                 `json:"max_tokens,omitempty"`
+	ResponseFormat  *chatResponseFormat `json:"response_format,omitempty"`
+	Thinking        *chatThinking       `json:"thinking,omitempty"`
+}
+
+type reportedUsage struct {
+	PromptTokens        *int                 `json:"prompt_tokens"`
+	CompletionTokens    *int                 `json:"completion_tokens"`
+	TotalTokens         *int                 `json:"total_tokens"`
+	PromptTokensDetails *PromptTokensDetails `json:"prompt_tokens_details,omitempty"`
+}
+
+func (u reportedUsage) populate(response *ChatResponse) {
+	response.Usage.PromptTokensDetails = u.PromptTokensDetails
+	if u.PromptTokens != nil {
+		response.PromptTokensReported = true
+		response.Usage.PromptTokens = *u.PromptTokens
+	}
+	if u.CompletionTokens != nil {
+		response.CompletionTokensReported = true
+		response.Usage.CompletionTokens = *u.CompletionTokens
+	}
+	if u.TotalTokens != nil {
+		response.TotalTokensReported = true
+		response.Usage.TotalTokens = *u.TotalTokens
+	}
+	response.UsageReported = response.PromptTokensReported || response.CompletionTokensReported || response.TotalTokensReported ||
+		(u.PromptTokensDetails != nil && u.PromptTokensDetails.CachedTokens != nil)
 }
 
 type chatCompletionResponse struct {
 	Choices []struct {
 		Message Message `json:"message"`
 	} `json:"choices"`
-	Usage Usage `json:"usage"`
+	Usage reportedUsage `json:"usage"`
 	Error *struct {
 		Message string `json:"message"`
 	} `json:"error,omitempty"`
@@ -142,11 +214,27 @@ type chatCompletionResponse struct {
 
 // Chat sends a conversation and tool definitions to the LLM and returns the next assistant turn.
 func (c *Client) Chat(ctx context.Context, messages []Message, tools []ToolDefinition) (ChatResponse, error) {
+	return c.ChatWithOptions(ctx, messages, tools, ChatOptions{})
+}
+
+// ChatWithOptions sends per-request options without changing the client configuration.
+func (c *Client) ChatWithOptions(ctx context.Context, messages []Message, tools []ToolDefinition, options ChatOptions) (ChatResponse, error) {
+	started := time.Now()
 	reqBody := chatRequest{
 		Model:           c.model,
 		Messages:        messages,
 		Tools:           tools,
 		ReasoningEffort: c.reasoningEffort,
+	}
+	if options.JSONMode {
+		reqBody.ResponseFormat = &chatResponseFormat{Type: "json_object"}
+	}
+	if c.infistar != nil {
+		if options.DisableThinking {
+			reqBody.Thinking = &chatThinking{Type: "disabled"}
+			reqBody.ReasoningEffort = ""
+		}
+		return c.chatInfistar(ctx, reqBody, started)
 	}
 	raw, err := json.Marshal(reqBody)
 	if err != nil {
@@ -160,6 +248,7 @@ func (c *Client) Chat(ctx context.Context, messages []Message, tools []ToolDefin
 		}
 		chatResp, retryAfter, retryable, callErr := c.doOnce(ctx, raw)
 		if callErr == nil {
+			chatResp.Duration = time.Since(started)
 			return chatResp, nil
 		}
 		lastErr = callErr
@@ -189,14 +278,28 @@ func (c *Client) Chat(ctx context.Context, messages []Message, tools []ToolDefin
 	return ChatResponse{}, lastErr
 }
 
-func (c *Client) doOnce(ctx context.Context, raw []byte) (ChatResponse, time.Duration, bool, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.baseURL+"/chat/completions", bytes.NewReader(raw))
-	if err != nil {
-		return ChatResponse{}, 0, false, err
+func (c *Client) newRequest(ctx context.Context, method, path string, raw []byte) (*http.Request, error) {
+	var body io.Reader
+	if raw != nil {
+		body = bytes.NewReader(raw)
 	}
-	req.Header.Set("Content-Type", "application/json")
+	req, err := http.NewRequestWithContext(ctx, method, c.baseURL+path, body)
+	if err != nil {
+		return nil, err
+	}
+	if raw != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
 	if c.apiKey != "" {
 		req.Header.Set("Authorization", "Bearer "+c.apiKey)
+	}
+	return req, nil
+}
+
+func (c *Client) doOnce(ctx context.Context, raw []byte) (ChatResponse, time.Duration, bool, error) {
+	req, err := c.newRequest(ctx, http.MethodPost, "/chat/completions", raw)
+	if err != nil {
+		return ChatResponse{}, 0, false, err
 	}
 
 	resp, err := c.httpClient.Do(req)
@@ -228,10 +331,9 @@ func (c *Client) doOnce(ctx context.Context, raw []byte) (ChatResponse, time.Dur
 		return ChatResponse{}, 0, false, fmt.Errorf("llm returned zero choices")
 	}
 
-	return ChatResponse{
-		Message: parsed.Choices[0].Message,
-		Usage:   parsed.Usage,
-	}, 0, false, nil
+	result := ChatResponse{Message: parsed.Choices[0].Message}
+	parsed.Usage.populate(&result)
+	return result, 0, false, nil
 }
 
 // ErrTransient reports an upstream failure that can be retried.

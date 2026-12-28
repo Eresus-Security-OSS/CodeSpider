@@ -264,6 +264,10 @@ func (p *Pool) refreshRecoveredReview(ctx context.Context, t *gitea.ReviewTrigge
 	return true, nil
 }
 
+func canReplayReview(result DryRunResult, err error) bool {
+	return !result.preventReplay && retryableReviewError(err)
+}
+
 func retryableReviewError(err error) bool {
 	var status *gitea.HTTPError
 	if errors.As(err, &status) {

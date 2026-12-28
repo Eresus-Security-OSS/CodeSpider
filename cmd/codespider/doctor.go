@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/Eresus-Security-OSS/CodeSpider/internal/config"
+	"github.com/Eresus-Security-OSS/CodeSpider/internal/llm"
 	"github.com/Eresus-Security-OSS/CodeSpider/internal/skills"
 )
 
@@ -322,6 +323,28 @@ func doctorForge(client *http.Client, tokenSource func(context.Context) (string,
 // OpenAI-compatible GET /models uses Bearer auth and returns data[].id.
 // Listing models does not run inference or prove chat-completions compatibility.
 func doctorModel(client *http.Client, cfg config.Config, out io.Writer) error {
+	if cfg.LLMProvider == llm.InfistarID {
+		modelClient, err := cfg.NewLLMClient()
+		if err != nil {
+			return err
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), client.Timeout)
+		defer cancel()
+		models, err := modelClient.Models(ctx)
+		if err != nil {
+			return err
+		}
+		primary, fast := false, cfg.LLMFastModel == ""
+		for _, model := range models {
+			primary = primary || model == cfg.LLMModel
+			fast = fast || model == cfg.LLMFastModel
+		}
+		if !primary || !fast {
+			return errors.New("configured model not listed; check llm.model and llm.fast_model with codespider providers infistar models")
+		}
+		fmt.Fprintln(out, "OK model: Infistar credentials accepted and configured model IDs listed; inference not tested")
+		return nil
+	}
 	var result struct {
 		Data *[]struct {
 			ID string `json:"id"`
