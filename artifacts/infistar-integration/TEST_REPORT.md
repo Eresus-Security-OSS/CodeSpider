@@ -27,6 +27,14 @@ An intermediate build caught an existing retry-classifier caller that needed to 
 | Token tracking and agent end to end | `TestInfistarUsageDoesNotEstimateMissingCounts`, `TestInfistarReportedTokenTotalsSaturate`, `TestInfistarStreamingReviewAgentWorkflow`: the native client exchanges two streaming turns with a loopback TLS server and the real registry supplies a diff and stages a review. |
 | Existing providers and review workflows | The full suite exercised the generic OpenAI-compatible wire format, retry/reasoning behavior, Gitea/GitHub clients and webhook/worker flows. No third-party account or production forge was used. |
 
-## Live verification: BLOCKED
+## Live verification: PASS for discovery and non-streaming inference
 
-The public international model and chat endpoints returned the documented HTTP `401` without credentials. No usable Infistar key was available in the environment or project configuration. Authenticated model membership, real streaming, tools, JSON mode, account quota, cache hits and billing were not tested. No paid inference, account creation or top-up was performed. Offline fixtures are not live results.
+On 2026-12-28 at 16:49 UTC, the CodeSpider CLI used the official international Infistar API. Authenticated discovery returned 199 model IDs and included `gpt-4.1-nano`. The CLI then ran exactly one non-streaming Chat Completions request on that model with a fixed synthetic prompt, `max_tokens: 8`, and zero retries. It returned text and exited `0`.
+
+| Client observation | Value |
+| --- | --- |
+| Input / output / total tokens | 13 / 1 / 14 |
+| Cached input tokens | 0 (explicitly reported) |
+| End-to-end duration | 3.549 s |
+
+[Live CLI capture](live-inference.png) shows the recorded PTY output. No repository data, prompt text, completion text or credential appears in the capture. The account's charge, quota, live streaming, JSON mode and tool-calling review were not checked. No account was created and no balance was added. The earlier unauthenticated endpoint checks returned `401`; the offline fixtures are separate from this live run.

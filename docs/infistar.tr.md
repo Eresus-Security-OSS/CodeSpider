@@ -84,4 +84,4 @@ Komut, çağrı süresini, ilk token süresini, token sayılarını ve önbellek
 
 Sağlayıcıya özel ayrıntılar için [Infistar'ın HTTP hata kılavuzuna](https://doc.infistar.ai/en/troubleshooting/http-status-troubleshooting) bakın. Destek isterken HTTP durum kodunu paylaşın; anahtarı, istemi veya ham yanıt gövdesini paylaşmayın.
 
-Protokol, resmi belgeler ve kimlik doğrulamasız uç nokta yanıtları üzerinden doğrulandı. Çevrimdışı testler CodeSpider'ın katalog ve sohbet yanıtlarını nasıl işlediğini kapsar. Kimlik doğrulamalı erişim, modelin davranışı ve ücretler hesabınıza ve rotaya bağlıdır; bu depo canlı model çağrısının doğrulandığını iddia etmez.
+[Doğrulama raporu](../artifacts/infistar-integration/TEST_REPORT.md), kimlik doğrulamalı model keşfini ve `gpt-4.1-nano` ile yapılan tek bir başarılı, akışsız canlı isteği belgeliyor. Bu istek başka rotaları, canlı akışı, araç çağrılarını veya gerçek ücreti doğrulamadı.

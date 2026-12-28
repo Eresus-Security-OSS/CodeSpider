@@ -84,4 +84,4 @@ The probe reports duration, time to first token, token counts and cached prompt 
 
 See [Infistar's HTTP troubleshooting guide](https://doc.infistar.ai/en/troubleshooting/http-status-troubleshooting) for provider-specific help. Share the HTTP status when asking for help, not the key, prompt or raw response body.
 
-The public documentation and unauthenticated endpoint responses confirm the protocol. Offline fixtures cover CodeSpider's handling of catalog and chat responses. Authenticated availability, model behavior and billing still depend on your account and route; the repository does not claim a live inference result.
+The [verification report](../artifacts/infistar-integration/TEST_REPORT.md) records authenticated model discovery and one successful live non-streaming probe on `gpt-4.1-nano`. Other routes, live streaming and tool calls, and actual billing were not verified by that probe.

@@ -20,7 +20,7 @@ There is no hard-coded model list. `codespider providers infistar models` lists 
 
 ## Evidence
 
-These images come from the running CodeSpider executable or a CodeSpider test process. The TLS test server was local and is not a stand-in for live account validation.
+These images come from the running CodeSpider executable, a CodeSpider test process or the recorded PTY output of the live probe. Only the `live-inference.png` capture shows an authenticated Infistar inference. The TLS fixture images do not.
 
 | Capture | What it shows |
 | --- | --- |
@@ -29,12 +29,14 @@ These images come from the running CodeSpider executable or a CodeSpider test pr
 | [Model selection](model-selection.png) | The real Operations Console shows a model ID selected from local fixture YAML. `fixture-review-chat` is not an Infistar catalog ID. |
 | [Agent workflow](agent-workflow.png) | The real review loop uses the native client and tool registry for a two-turn fixture, with accounted token and cache values. |
 | [Tool calling](tool-calling.png) | The native SSE contract test assembles indexed, fragmented tool calls. |
-| `live-inference.png` | **BLOCKED**: no usable key was available. No image was manufactured or substituted for live inference. |
+| [Live inference](live-inference.png) | Official international API. Authenticated discovery returned 199 IDs, and one `gpt-4.1-nano` request returned text with 14 total tokens. |
 
-`go build ./...`, `go vet ./...`, formatting checks and `go test -p=1 -race -count=1 -v ./...` passed on Go 1.26.11 (30 test-bearing packages, 201 passing top-level tests). The official international model and chat endpoints returned `401` without credentials. Authenticated calls, real cache performance and billing remain unverified. See the [test](TEST_REPORT.md), [integration](INTEGRATION_REPORT.md), [performance](PERFORMANCE_REPORT.md), [security](SECURITY_REPORT.md) and [changed-files](CHANGED_FILES.md) reports.
+On 2026-12-28 at 16:49 UTC, the CodeSpider CLI ran a single, non-streaming synthetic probe with `max_tokens: 8` and no retry. Infistar reported 13 input tokens, 1 output token and 0 cached input tokens. CodeSpider measured 3.549 seconds. No production repositories or forge credentials were used.
+
+`go build ./...`, `go vet ./...`, formatting and `go test -p=1 -race -count=1 -v ./...` passed on Go 1.26.11 (30 test-bearing packages, 201 passing top-level tests) for the integration source. See the [test](TEST_REPORT.md), [integration](INTEGRATION_REPORT.md), [performance](PERFORMANCE_REPORT.md), [security](SECURITY_REPORT.md) and [changed-files](CHANGED_FILES.md) reports.
 
 ## Referral and release validation
 
 The existing sponsor artwork and affiliate disclosure are preserved. The [optional Infistar referral signup](https://www.infistar.cc/register?aff=IBRAHIMERESUSSEC&ref_source=link) is labeled in the README, guides and CLI setup. Users may [register without a referral](https://infistar.ai/register); there is no automatic redirect or signup.
 
-Before release, use a dedicated test key with approved trial credit: verify authenticated discovery, run a single small synthetic probe for the selected route, then exercise one synthetic tool-calling review. Compare reported usage, cache details and billing with Console → Usage Logs and capture live evidence without credentials or private code. If Infistar publishes stable per-model capability or cost fields, integrate them in a separate change. No production deployment, paid operation or branch publication was performed.
+Authenticated discovery and the non-streaming smoke test passed. Before production sign-off, exercise live streaming, JSON mode and a synthetic tool-calling review on the intended model route, then reconcile the usage with Console → Usage Logs. The smoke test did not check the invoiced charge, account quota or cache effectiveness. If Infistar publishes stable per-model capability or cost fields, integrate them separately. No top-up, production deployment or branch publication was performed.
