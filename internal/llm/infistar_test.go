@@ -121,7 +121,7 @@ func TestInfistarChatWireOptionsAndConnectionPool(t *testing.T) {
 		wantContent := "  answered  \n"
 		if i == 1 {
 			wantContent = "  {\"answer\":\"ok\"}\n"
-			result, err = client.ChatWithOptions(context.Background(), messages, tools, ChatOptions{JSONMode: true})
+			result, err = client.ChatWithOptions(context.Background(), messages, tools, ChatOptions{JSONMode: true, DisableThinking: true})
 		} else {
 			result, err = client.Chat(context.Background(), messages, tools)
 		}
@@ -131,7 +131,7 @@ func TestInfistarChatWireOptionsAndConnectionPool(t *testing.T) {
 	}
 	var primary, override map[string]any
 	_ = json.Unmarshal([]byte(`{"model":"route/primary","messages":[{"role":"system","content":" review prefix "},{"role":"user","content":" Analyze. "}],"tools":[{"type":"function","function":{"name":"read","description":"Read a fixture","parameters":{"type":"object"}}}],"stream":true,"max_tokens":17,"reasoning_effort":"low"}`), &primary)
-	_ = json.Unmarshal([]byte(`{"model":"route/Alternate","messages":[{"role":"system","content":" review prefix "},{"role":"user","content":" Analyze. "}],"tools":[{"type":"function","function":{"name":"read","description":"Read a fixture","parameters":{"type":"object"}}}],"response_format":{"type":"json_object"}}`), &override)
+	_ = json.Unmarshal([]byte(`{"model":"route/Alternate","messages":[{"role":"system","content":" review prefix "},{"role":"user","content":" Analyze. "}],"tools":[{"type":"function","function":{"name":"read","description":"Read a fixture","parameters":{"type":"object"}}}],"response_format":{"type":"json_object"},"thinking":{"type":"disabled"}}`), &override)
 	mu.Lock()
 	defer mu.Unlock()
 	if !reflect.DeepEqual(bodies, []map[string]any{primary, override, primary}) {

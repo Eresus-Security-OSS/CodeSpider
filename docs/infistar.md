@@ -66,6 +66,8 @@ codespider providers infistar probe -model 'EXACT_MODEL_ID' -stream -f codespide
 codespider providers infistar probe -model 'EXACT_MODEL_ID' -json-mode -f codespider.yaml
 ```
 
+For Infistar's `deepseek-v4.1-flash`, use `-json-mode -no-thinking` for the bounded JSON probe. The opt-in `-no-thinking` flag sends `thinking: {"type":"disabled"}` for this request only. Do not pass it on routes that do not document the toggle.
+
 Without `-f`, the probe uses the international base and `INFISTAR_API_KEY`. Each invocation sends one fixed synthetic Chat Completions request, requests at most 32 output tokens, and does not retry. Ctrl-C cancels the local request. CodeSpider prints no source, prompt, or model response. The JSON-mode probe checks for a valid JSON object, not schema conformance. The streaming and JSON flags are mutually exclusive. A successful probe confirms only the selected mode for that request, not tool calling or support across all routes.
 
 The probe reports duration, time to first token, token counts and cached prompt tokens only when available. Missing usage or cache details do not mean zero. Infistar [documents automatic prompt-prefix caching](https://infistar.ai/openai-compatible-api) on supporting routes; keep repeated prompt prefixes stable where possible and check Usage Logs for actual cost. The probe does not estimate a monetary charge.
@@ -84,4 +86,4 @@ The probe reports duration, time to first token, token counts and cached prompt 
 
 See [Infistar's HTTP troubleshooting guide](https://doc.infistar.ai/en/troubleshooting/http-status-troubleshooting) for provider-specific help. Share the HTTP status when asking for help, not the key, prompt or raw response body.
 
-The [verification report](../artifacts/infistar-integration/TEST_REPORT.md) records authenticated model discovery and one successful live non-streaming probe on `gpt-4.1-nano`. Other routes, live streaming and tool calls, and actual billing were not verified by that probe.
+The [verification report](../artifacts/infistar-integration/TEST_REPORT.md) records authenticated discovery, a non-streaming probe on `gpt-4.1-nano`, and live streaming, JSON mode and a read-only tool round trip on `deepseek-v4.1-flash`. A staging forge review and invoice reconciliation remain separate checks.

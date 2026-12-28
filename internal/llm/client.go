@@ -154,10 +154,15 @@ type ChatResponse struct {
 
 // ChatOptions controls features explicitly confirmed for the selected model.
 type ChatOptions struct {
-	JSONMode bool
+	JSONMode        bool
+	DisableThinking bool // Infistar routes that accept the DeepSeek thinking toggle.
 }
 
 type chatResponseFormat struct {
+	Type string `json:"type"`
+}
+
+type chatThinking struct {
 	Type string `json:"type"`
 }
 
@@ -169,6 +174,7 @@ type chatRequest struct {
 	Stream          bool                `json:"stream,omitempty"`
 	MaxTokens       int                 `json:"max_tokens,omitempty"`
 	ResponseFormat  *chatResponseFormat `json:"response_format,omitempty"`
+	Thinking        *chatThinking       `json:"thinking,omitempty"`
 }
 
 type reportedUsage struct {
@@ -224,6 +230,10 @@ func (c *Client) ChatWithOptions(ctx context.Context, messages []Message, tools 
 		reqBody.ResponseFormat = &chatResponseFormat{Type: "json_object"}
 	}
 	if c.infistar != nil {
+		if options.DisableThinking {
+			reqBody.Thinking = &chatThinking{Type: "disabled"}
+			reqBody.ReasoningEffort = ""
+		}
 		return c.chatInfistar(ctx, reqBody, started)
 	}
 	raw, err := json.Marshal(reqBody)

@@ -197,12 +197,14 @@ func TestProvidersInfistarProbeOnlyPrintsAvailableMetadata(t *testing.T) {
 		want       string
 		valid      bool
 		regional   bool
+		noThinking bool
 		usage      string
 	}{
 		{name: "plain", content: responseText, want: "received text", valid: true},
 		{name: "stream", mode: "-stream", content: responseText, want: "received streamed text", valid: true, usage: "complete"},
 		{name: "partial usage", content: responseText, want: "received text", valid: true, usage: "partial"},
 		{name: "JSON object", mode: "-json-mode", content: " {\"status\":\"" + responseText + "\"} \n", want: "received a valid JSON object", valid: true, regional: true},
+		{name: "JSON object without thinking", mode: "-json-mode", content: `{"ready":true}`, want: "received a valid JSON object", valid: true, noThinking: true},
 		{name: "JSON array", mode: "-json-mode", content: `["` + responseText + `"]`, want: "not a valid JSON object"},
 		{name: "JSON trailing", mode: "-json-mode", content: "{} " + responseText, want: "not a valid JSON object"},
 		{name: "empty", content: " \n", want: "no text received"},
@@ -221,7 +223,8 @@ func TestProvidersInfistarProbeOnlyPrintsAvailableMetadata(t *testing.T) {
 				}
 				return providerTestClient{chat: func(ctx context.Context, messages []llm.Message, tools []llm.ToolDefinition, options llm.ChatOptions) (llm.ChatResponse, error) {
 					calls++
-					if deadline, ok := ctx.Deadline(); !ok || time.Until(deadline) > 30*time.Second || len(tools) != 0 || len(messages) == 0 || options.JSONMode != (tc.mode == "-json-mode") {
+					if deadline, ok := ctx.Deadline(); !ok || time.Until(deadline) > 30*time.Second || len(tools) != 0 || len(messages) == 0 ||
+						options.JSONMode != (tc.mode == "-json-mode") || options.DisableThinking != tc.noThinking {
 						t.Fatal("probe must have a bounded context, synthetic messages, no tools and the selected output mode")
 					}
 					for _, message := range messages {
@@ -249,6 +252,9 @@ func TestProvidersInfistarProbeOnlyPrintsAvailableMetadata(t *testing.T) {
 			}
 			if tc.regional {
 				args = append(args, "-f", path)
+			}
+			if tc.noThinking {
+				args = append(args, "-no-thinking")
 			}
 			code := runProviders(context.Background(), args, &out, &stderr, open)
 			combined := out.String() + stderr.String()

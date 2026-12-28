@@ -20,7 +20,7 @@ There is no hard-coded model list. `codespider providers infistar models` lists 
 
 ## Evidence
 
-These images come from the running CodeSpider executable, a CodeSpider test process or the recorded PTY output of the live probe. Only the `live-inference.png` capture shows an authenticated Infistar inference. The TLS fixture images do not.
+The two live captures show recorded output from authenticated Infistar calls. The other captures show the actual CodeSpider CLI, dashboard or offline fixture runs.
 
 | Capture | What it shows |
 | --- | --- |
@@ -30,6 +30,7 @@ These images come from the running CodeSpider executable, a CodeSpider test proc
 | [Agent workflow](agent-workflow.png) | The real review loop uses the native client and tool registry for a two-turn fixture, with accounted token and cache values. |
 | [Tool calling](tool-calling.png) | The native SSE contract test assembles indexed, fragmented tool calls. |
 | [Live inference](live-inference.png) | Official international API. Authenticated discovery returned 199 IDs, and one `gpt-4.1-nano` request returned text with 14 total tokens. |
+| [Live DeepSeek validation](live-deepseek-validation.png) | `deepseek-v4.1-flash` returned streamed text and a valid JSON object. A live two-turn tool test used CodeSpider's read-only registry and the model consumed its result. |
 
 On 2026-12-28 at 16:49 UTC, the CodeSpider CLI ran a single, non-streaming synthetic probe with `max_tokens: 8` and no retry. Infistar reported 13 input tokens, 1 output token and 0 cached input tokens. CodeSpider measured 3.549 seconds. No production repositories or forge credentials were used.
 
@@ -39,4 +40,4 @@ On 2026-12-28 at 16:49 UTC, the CodeSpider CLI ran a single, non-streaming synth
 
 The existing sponsor artwork and affiliate disclosure are preserved. The [optional Infistar referral signup](https://www.infistar.cc/register?aff=IBRAHIMERESUSSEC&ref_source=link) is labeled in the README, guides and CLI setup. Users may [register without a referral](https://infistar.ai/register); there is no automatic redirect or signup.
 
-Authenticated discovery and the non-streaming smoke test passed. Before production sign-off, exercise live streaming, JSON mode and a synthetic tool-calling review on the intended model route, then reconcile the usage with Console → Usage Logs. The smoke test did not check the invoiced charge, account quota or cache effectiveness. If Infistar publishes stable per-model capability or cost fields, integrate them separately. No top-up, production deployment or branch publication was performed.
+Authenticated discovery, streaming, JSON mode with thinking disabled, and a live read-only tool round trip passed on Infistar's [`deepseek-v4.1-flash`](https://infistar.ai/models/deepseek-v4-1-flash) route. A loopback HTTP server exercised the live tool path without sending a real PR. The full daemon-to-forge pipeline was not deployed to staging, and the invoiced charge, account quota and cache effectiveness have not been verified. Before production sign-off, run a staged forge review with a dedicated key and reconcile the usage in Console → Usage Logs. No top-up, production deployment or branch publication was performed.

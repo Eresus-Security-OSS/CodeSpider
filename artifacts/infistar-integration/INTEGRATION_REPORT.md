@@ -21,17 +21,18 @@ CodeSpider keeps forge selection (`forge.provider`) separate from model selectio
 | `provider_selection_working` | PASS | Real [CLI](provider-selection.png) and [Operations Console](model-selection.png). |
 | `authentication_working` | PASS (live) | Authenticated catalog and inference succeeded; negative cases covered by fixtures and official unauthenticated `401`. |
 | `model_discovery_working` | PASS (live) | The authenticated CLI listed 199 model IDs; regional config, TTL and shared refresh remain fixture-tested. |
-| `streaming_working` | PASS (offline) | SSE content, cancellation, size bounds, incomplete frames and completion without waiting for EOF. |
-| `tool_calling_working` | PASS (offline) | [Indexed multi-tool SSE fixture](tool-calling.png) and real tool dispatch in the agent fixture. |
-| `agent_workflow_working` | PASS (offline) | [Two-turn review and token accounting](agent-workflow.png) with loopback TLS. |
+| `streaming_working` | PASS (live) | DeepSeek V4.1 Flash streamed text; TTFT 2.661 s. Offline fixtures additionally cover truncation and cancellation. |
+| `json_mode_working` | PASS (live, non-thinking) | Native CLI validated a JSON object from DeepSeek V4.1 Flash with an explicit non-thinking request. |
+| `tool_calling_working` | PASS (live) | [DeepSeek called `get_pr_diff` and consumed its result](live-deepseek-validation.png). Indexed multi-tool assembly also passes offline. |
+| `agent_workflow_working` | PASS (scoped) | Live native-client and read-only registry round trip on a local server; the full runner [is fixture-tested](agent-workflow.png). No staging forge publication. |
 | `token_tracking_working` | PASS (live and offline) | Live request returned 13 input, 1 output, 14 total, 0 cached input; fixtures cover partial usage and streaming counters. |
 | `cache_optimization_verified` | PASS (offline) | Catalog cache, connection reuse and reported cache hit/miss semantics. No live cache benchmark. |
 | `referral_integration_preserved` | PASS | Original artwork and disclosed link in README, docs and setup. |
 | `security_checks_passed` | PASS (offline) | TLS and endpoint controls, credential leak tests, preserved tool policies and no automatic review replay after inference starts. |
 | `regression_tests_passed` | PASS | Full race suite, Go build, vet and formatting on final sources. |
 | `documentation_completed` | PASS | [English](../../docs/infistar.md) and [Turkish](../../docs/infistar.tr.md). |
-| `partner_evidence_generated` | PASS | Six captures and reports; [live capture](live-inference.png) is identified separately from fixtures. |
-| `live_api_verified` | PASS (limited) | Authenticated model discovery and one bounded non-streaming inference on `gpt-4.1-nano`. |
-| `production_ready` | BLOCKED | Live streaming, tool-calling review, JSON mode and account billing acceptance were outside this one-request probe. |
+| `partner_evidence_generated` | PASS | Seven captures and reports. The [DeepSeek capture](live-deepseek-validation.png) and [initial capture](live-inference.png) are labeled separately from fixtures. |
+| `live_api_verified` | PASS | Authenticated discovery, live streaming, JSON object mode and a read-only tool round trip on DeepSeek V4.1 Flash. |
+| `production_ready` | BLOCKED | Application checks passed. Staging daemon-to-forge review and reconciliation of the account's actual charges remain unverified. |
 
 See the [contract](API_CONTRACT.md), [security report](SECURITY_REPORT.md), [performance report](PERFORMANCE_REPORT.md), and [partner handoff](PARTNER_HANDOFF.md).

@@ -66,6 +66,8 @@ codespider providers infistar probe -model 'TAM_MODEL_KIMLIGI' -stream -f codesp
 codespider providers infistar probe -model 'TAM_MODEL_KIMLIGI' -json-mode -f codespider.yaml
 ```
 
+Infistar üzerindeki `deepseek-v4.1-flash` için sınırlı JSON denemesinde `-json-mode -no-thinking` kullanın. `-no-thinking`, yalnızca bu istekte `thinking: {"type":"disabled"}` gönderir. Bu seçeneği düşünme ayarını belgelemeyen rotalarda kullanmayın.
+
 `-f` verilmezse uluslararası adres ve `INFISTAR_API_KEY` kullanılır. Her çalıştırma, sabit ve sentetik bir Chat Completions isteği gönderir, en fazla 32 çıktı tokeni ister ve yeniden deneme yapmaz. Ctrl-C yerel isteği iptal eder. CodeSpider kaynak kodu, istemi veya model yanıtını yazdırmaz. JSON denemesi yalnızca geçerli bir JSON nesnesi bekler; şema doğrulamaz. `-stream` ile `-json-mode` aynı anda kullanılamaz. Başarılı deneme yalnızca o istekteki modu doğrular; araç çağırmayı veya başka rotaları doğrulamaz.
 
 Komut, çağrı süresini, ilk token süresini, token sayılarını ve önbellekten okunan istem tokenlerini yalnızca bu bilgiler varsa gösterir. Kullanım ya da önbellek verisinin yokluğu, değerin sıfır olduğu anlamına gelmez. Infistar, destekleyen rotalarda [istem önekinin otomatik önbelleğe alındığını](https://infistar.ai/openai-compatible-api) belgeliyor. Mümkünse tekrar eden istem öneklerini değiştirmeyin. Gerçek ücreti Usage Logs bölümünde kontrol edin; deneme komutu ücret tahmin etmez.
@@ -84,4 +86,4 @@ Komut, çağrı süresini, ilk token süresini, token sayılarını ve önbellek
 
 Sağlayıcıya özel ayrıntılar için [Infistar'ın HTTP hata kılavuzuna](https://doc.infistar.ai/en/troubleshooting/http-status-troubleshooting) bakın. Destek isterken HTTP durum kodunu paylaşın; anahtarı, istemi veya ham yanıt gövdesini paylaşmayın.
 
-[Doğrulama raporu](../artifacts/infistar-integration/TEST_REPORT.md), kimlik doğrulamalı model keşfini ve `gpt-4.1-nano` ile yapılan tek bir başarılı, akışsız canlı isteği belgeliyor. Bu istek başka rotaları, canlı akışı, araç çağrılarını veya gerçek ücreti doğrulamadı.
+[Doğrulama raporu](../artifacts/infistar-integration/TEST_REPORT.md), kimlik doğrulamalı keşfi, `gpt-4.1-nano` ile akışsız isteği ve `deepseek-v4.1-flash` ile canlı akışı, JSON modunu ve salt okunur araç turunu belgeliyor. Henüz staging forge incelemesi yapılmadı ve fatura tutarı karşılaştırılmadı.

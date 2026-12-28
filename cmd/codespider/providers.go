@@ -79,17 +79,19 @@ func runProviders(ctx context.Context, args []string, out, stderr io.Writer, ope
 	fs.SetOutput(io.Discard)
 	path := fs.String("f", "", "Infistar YAML configuration file")
 	var model string
-	var stream, jsonMode bool
+	var stream, jsonMode, noThinking bool
 	if command == "probe" {
 		fs.StringVar(&model, "model", "", "Exact model ID")
 		fs.BoolVar(&stream, "stream", false, "Request streaming output")
 		fs.BoolVar(&jsonMode, "json-mode", false, "Require a valid JSON object")
+		fs.BoolVar(&noThinking, "no-thinking", false, "Disable thinking on a model route that supports this option")
 	}
 	parseErr := fs.Parse(args[2:])
 	if errors.Is(parseErr, flag.ErrHelp) {
 		fmt.Fprintln(out, "Usage:", usage)
 		if command == "probe" {
 			fmt.Fprintln(out, "Makes one synthetic inference request (may consume credit). No repository data is sent.")
+			fmt.Fprintln(out, "Use -no-thinking only on routes that support the DeepSeek thinking toggle.")
 		}
 		return 0
 	}
@@ -140,7 +142,7 @@ func runProviders(ctx context.Context, args []string, out, stderr io.Writer, ope
 		return 1
 	}
 	if command == "probe" {
-		return probeInfistar(ctx, client, stream, jsonMode, out, stderr)
+		return probeInfistar(ctx, client, stream, llm.ChatOptions{JSONMode: jsonMode, DisableThinking: noThinking}, out, stderr)
 	}
 
 	ids, err := client.Models(ctx)
@@ -179,7 +181,7 @@ func infistarProviderUsage(command string) string {
 	case "check":
 		return prefix + "check -f path"
 	case "probe":
-		return prefix + "probe -model ID [-stream|-json-mode] [-f path]"
+		return prefix + "probe -model ID [-stream|-json-mode] [-no-thinking] [-f path]"
 	default:
 		return ""
 	}
@@ -222,15 +224,12 @@ func checkInfistarModels(cfg config.Config, ids []string, out, stderr io.Writer)
 	return status
 }
 
-func probeInfistar(ctx context.Context, client infistarProviderClient, stream, jsonMode bool, out, stderr io.Writer) int {
-	messages := []llm.Message{{Role: "user", Content: "Reply with the word ready."}}
-	if jsonMode {
-		messages = []llm.Message{
-			{Role: "system", Content: `Reply only with a JSON object: {"ready":true}`},
-			{Role: "user", Content: "Run the connectivity check."},
-		}
+func probeInfistar(ctx context.Context, client infistarProviderClient, stream bool, options llm.ChatOptions, out, stderr io.Writer) int {
+	content := "Reply with the word ready."
+	if options.JSONMode {
+		content = `Return exactly this JSON object and no other text: {"ready":true}`
 	}
-	resp, err := client.ChatWithOptions(ctx, messages, nil, llm.ChatOptions{JSONMode: jsonMode})
+	resp, err := client.ChatWithOptions(ctx, []llm.Message{{Role: "user", Content: content}}, nil, options)
 	if err != nil {
 		return reportInfistarFailure(stderr, "probe", err)
 	}
@@ -238,13 +237,13 @@ func probeInfistar(ctx context.Context, client infistarProviderClient, stream, j
 	text := strings.TrimSpace(resp.Message.Content)
 	code := 0
 	switch {
-	case jsonMode && (!strings.HasPrefix(text, "{") || !json.Valid([]byte(resp.Message.Content))):
+	case options.JSONMode && (!strings.HasPrefix(text, "{") || !json.Valid([]byte(resp.Message.Content))):
 		fmt.Fprintln(stderr, "Infistar probe: response was not a valid JSON object.")
 		code = 1
 	case text == "":
 		fmt.Fprintln(stderr, "Infistar probe: no text received.")
 		code = 1
-	case jsonMode:
+	case options.JSONMode:
 		fmt.Fprintln(out, "OK Infistar probe: received a valid JSON object")
 	case stream:
 		fmt.Fprintln(out, "OK Infistar probe: received streamed text")
