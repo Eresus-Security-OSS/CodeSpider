@@ -312,6 +312,16 @@ skills are welcome.
 
 Please review [AGENTS.md](AGENTS.md) before making changes.
 
+## Sponsors & Partners
+
+<div align="center">
+  <p><strong>Infistar</strong> is an official sponsor of CodeSpider.</p>
+  <a href="https://www.infistar.cc/register?aff=IBRAHIMERESUSSEC&amp;ref_source=link">
+    <img src="assets/sponsors/infistar.png" alt="Sign up for Infistar, an official CodeSpider sponsor" width="720" />
+  </a>
+  <p>Affiliate disclosure: This is an affiliate link. CodeSpider may receive compensation if you sign up through it.</p>
+</div>
+
 ## License
 
 CodeSpider is licensed under the
