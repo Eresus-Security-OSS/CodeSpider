@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
 	"flag"
@@ -250,16 +251,21 @@ func runBenchCLI(args []string) int {
 		}
 		return 0
 	}
+	out := bufio.NewWriter(os.Stdout)
 	for _, sum := range summaries {
-		fmt.Printf("Benchmark: %s (%s)\n", sum.Dataset, sum.Mode)
-		fmt.Printf("Cases: %d | TP: %d | FP: %d | FN: %d | FP/PR: %.3f\n",
+		fmt.Fprintf(out, "Benchmark: %s (%s)\n", sum.Dataset, sum.Mode)
+		fmt.Fprintf(out, "Cases: %d | TP: %d | FP: %d | FN: %d | FP/PR: %.3f\n",
 			sum.Cases, sum.TruePositives, sum.FalsePositives, sum.FalseNegatives, sum.FalsePositivesPerPR)
-		fmt.Printf("Precision: %.3f [%.3f..%.3f] | Recall: %.3f [%.3f..%.3f] | F1: %.3f\n",
+		fmt.Fprintf(out, "Precision: %.3f [%.3f..%.3f] | Recall: %.3f [%.3f..%.3f] | F1: %.3f\n",
 			sum.Precision, sum.PrecisionCI.Lower, sum.PrecisionCI.Upper,
 			sum.Recall, sum.RecallCI.Lower, sum.RecallCI.Upper, sum.F1)
-		fmt.Printf("FPR: %.3f [%.3f..%.3f] | LineAcc: %.3f | SevAcc: %.3f | AvgLatencyMs: %.2f\n\n",
+		fmt.Fprintf(out, "FPR: %.3f [%.3f..%.3f] | LineAcc: %.3f | SevAcc: %.3f | AvgLatencyMs: %.2f\n\n",
 			sum.FalsePositiveRate, sum.FPRateCI.Lower, sum.FPRateCI.Upper,
 			sum.LineAccuracy, sum.SeverityAccuracy, sum.AvgLatencyMs)
+	}
+	if err := out.Flush(); err != nil {
+		fmt.Fprintf(os.Stderr, "bench: write text result: %v\n", err)
+		return 1
 	}
 	return 0
 }
