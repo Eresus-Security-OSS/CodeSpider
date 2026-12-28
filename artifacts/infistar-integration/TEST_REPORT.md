@@ -52,6 +52,10 @@ Infistar listed [`deepseek-v4.1-flash`](https://infistar.ai/models/deepseek-v4-1
 
 Default-thinking JSON probes did not pass reliably: the native path rejected a non-object result, while a direct contract diagnostic returned a JSON object. A second contract diagnostic confirmed that Infistar accepts [DeepSeek's explicit non-thinking toggle](https://api-docs.deepseek.com/guides/thinking_mode/). The native CLI passed at 32 output tokens after adding the opt-in toggle and simplifying the synthetic JSON prompt. Usage on failed probe attempts was not available in the CLI. The table is not a billing statement.
 
-[DeepSeek live capture](live-deepseek-validation.png) shows recorded CLI and loopback harness output, not a mock provider. A full daemon-to-forge deployment, real PR publication, account quotas and billed amounts were not exercised. No credential, private repository, real PR or top-up was used in the test payloads.
+[DeepSeek live capture](live-deepseek-validation.png) shows recorded CLI and loopback harness output, not a mock provider. Those probes did not involve a real forge PR.
 
 The updated source passed formatting, `go build ./...`, `go vet ./...` and `go test -p=1 -race -count=1 -v ./...` on Go 1.26.11 (30 test packages, 201 top-level passes, zero skipped). The first race run could not read entries from the shared Go build cache; the full rerun passed using an isolated cache without changing or disabling any test.
+
+## Signed Gitea staging review: PASS
+
+[Live staging report](STAGING_REPORT.md): Gitea delivered an authenticated PR event (HTTP 202). CodeSpider streamed three completed responses from `deepseek-v4.1-flash`; Gitea recorded the review, its inline comment, the sticky summary and `codespider/review: success` on the tested head. The first Go fixture run failed closed after an incomplete response under a tighter output cap. Its failure and the single explicit retest are recorded in the staging report. Account quota and actual charges remain unverified.

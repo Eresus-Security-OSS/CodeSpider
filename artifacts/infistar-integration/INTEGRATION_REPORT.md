@@ -24,15 +24,16 @@ CodeSpider keeps forge selection (`forge.provider`) separate from model selectio
 | `streaming_working` | PASS (live) | DeepSeek V4.1 Flash streamed text; TTFT 2.661 s. Offline fixtures additionally cover truncation and cancellation. |
 | `json_mode_working` | PASS (live, non-thinking) | Native CLI validated a JSON object from DeepSeek V4.1 Flash with an explicit non-thinking request. |
 | `tool_calling_working` | PASS (live) | [DeepSeek called `get_pr_diff` and consumed its result](live-deepseek-validation.png). Indexed multi-tool assembly also passes offline. |
-| `agent_workflow_working` | PASS (scoped) | Live native-client and read-only registry round trip on a local server; the full runner [is fixture-tested](agent-workflow.png). No staging forge publication. |
-| `token_tracking_working` | PASS (live and offline) | Live request returned 13 input, 1 output, 14 total, 0 cached input; fixtures cover partial usage and streaming counters. |
-| `cache_optimization_verified` | PASS (offline) | Catalog cache, connection reuse and reported cache hit/miss semantics. No live cache benchmark. |
+| `agent_workflow_working` | PASS (live staging) | A signed Gitea event queued a daemon run that streamed three Infistar responses and published a formal review and commit status. [Staging proof](STAGING_REPORT.md). |
+| `token_tracking_working` | PASS (live and offline) | The accepted staging run recorded 13,832 tokens, matching the native provider counters. Fixtures cover incomplete usage and streaming counters. |
+| `cache_optimization_verified` | PASS (live and offline) | The accepted staging run reported 10,752 cached input tokens; fixtures verify the model catalog TTL and connection reuse. No cache savings benchmark. |
 | `referral_integration_preserved` | PASS | Original artwork and disclosed link in README, docs and setup. |
-| `security_checks_passed` | PASS (offline) | TLS and endpoint controls, credential leak tests, preserved tool policies and no automatic review replay after inference starts. |
+| `security_checks_passed` | PASS (scoped) | Offline TLS, destination and tool-permission checks; live staging confirmed signed delivery, no review on an incomplete stream and no exact credential leakage in checked outputs. |
 | `regression_tests_passed` | PASS | Full race suite, Go build, vet and formatting on final sources. |
 | `documentation_completed` | PASS | [English](../../docs/infistar.md) and [Turkish](../../docs/infistar.tr.md). |
-| `partner_evidence_generated` | PASS | Seven captures and reports. The [DeepSeek capture](live-deepseek-validation.png) and [initial capture](live-inference.png) are labeled separately from fixtures. |
+| `partner_evidence_generated` | PASS | Nine captures and reports, including the [Gitea review](staging-gitea-review.png) and [delivery history](staging-webhook-delivery.png). Live and fixture captures are labeled separately. |
 | `live_api_verified` | PASS | Authenticated discovery, live streaming, JSON object mode and a read-only tool round trip on DeepSeek V4.1 Flash. |
-| `production_ready` | BLOCKED | Application checks passed. Staging daemon-to-forge review and reconciliation of the account's actual charges remain unverified. |
+| `staging_webhook_and_publication` | PASS | Genuine Gitea PR #1, signed HTTP 202 delivery, bot review, summary and successful commit status on the tested head. |
+| `production_ready` | BLOCKED | Disposable staging passed. Actual charges, account quotas and validation of the target deployment remain unverified. |
 
 See the [contract](API_CONTRACT.md), [security report](SECURITY_REPORT.md), [performance report](PERFORMANCE_REPORT.md), and [partner handoff](PARTNER_HANDOFF.md).

@@ -9,4 +9,6 @@
 | Model output and tools | Incomplete streams never reach the registry. Complete calls still pass through the existing registry, policy, path and publication controls; multiple tool calls execute in order. No tool permission or provider-specific side-effect permission was added. |
 | Configuration changes | The provider, credential and primary model require a daemon restart. `SIGHUP` cannot apply a different provider’s fast model to the running connection. Documentation and onboarding links are user-initiated. |
 
+The [live staging review](STAGING_REPORT.md) used only synthetic repository files. Native Gitea webhooks arrived signed and unauthorized write automation remained disabled. The exact test and staging credentials did not appear in the checked daemon and forge logs, visible page text, protected status, audit log or published API responses.
+
 Read the [API contract](API_CONTRACT.md) and [test report](TEST_REPORT.md) for evidence. The review does not establish Infistar service-side security, protect against arbitrary transformations by a malicious provider, or harden an operator account with access to the daemon’s files or process memory. Use a dedicated key with a quota and rotate it through the secret manager.

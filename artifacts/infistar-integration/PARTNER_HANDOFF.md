@@ -20,7 +20,7 @@ There is no hard-coded model list. `codespider providers infistar models` lists 
 
 ## Evidence
 
-The two live captures show recorded output from authenticated Infistar calls. The other captures show the actual CodeSpider CLI, dashboard or offline fixture runs.
+Live captures show recorded output from authenticated Infistar calls and the signed staging webhook through publication on a real Gitea instance. Fixture captures are labeled separately.
 
 | Capture | What it shows |
 | --- | --- |
@@ -31,6 +31,8 @@ The two live captures show recorded output from authenticated Infistar calls. Th
 | [Tool calling](tool-calling.png) | The native SSE contract test assembles indexed, fragmented tool calls. |
 | [Live inference](live-inference.png) | Official international API. Authenticated discovery returned 199 IDs, and one `gpt-4.1-nano` request returned text with 14 total tokens. |
 | [Live DeepSeek validation](live-deepseek-validation.png) | `deepseek-v4.1-flash` returned streamed text and a valid JSON object. A live two-turn tool test used CodeSpider's read-only registry and the model consumed its result. |
+| [Staging PR and published review](staging-gitea-review.png) | Real Gitea PR #1, a CodeSpider review and inline comment, the model and verdict in the sticky summary, and a successful commit check. |
+| [Staging webhook delivery history](staging-webhook-delivery.png) | Gitea's delivery history. The [staging report](STAGING_REPORT.md) identifies the signed event and its HTTP 202 response. |
 
 On 2026-12-28 at 16:49 UTC, the CodeSpider CLI ran a single, non-streaming synthetic probe with `max_tokens: 8` and no retry. Infistar reported 13 input tokens, 1 output token and 0 cached input tokens. CodeSpider measured 3.549 seconds. No production repositories or forge credentials were used.
 
@@ -40,4 +42,6 @@ On 2026-12-28 at 16:49 UTC, the CodeSpider CLI ran a single, non-streaming synth
 
 The existing sponsor artwork and affiliate disclosure are preserved. The [optional Infistar referral signup](https://www.infistar.cc/register?aff=IBRAHIMERESUSSEC&ref_source=link) is labeled in the README, guides and CLI setup. Users may [register without a referral](https://infistar.ai/register); there is no automatic redirect or signup.
 
-Authenticated discovery, streaming, JSON mode with thinking disabled, and a live read-only tool round trip passed on Infistar's [`deepseek-v4.1-flash`](https://infistar.ai/models/deepseek-v4-1-flash) route. A loopback HTTP server exercised the live tool path without sending a real PR. The full daemon-to-forge pipeline was not deployed to staging, and the invoiced charge, account quota and cache effectiveness have not been verified. Before production sign-off, run a staged forge review with a dedicated key and reconcile the usage in Console → Usage Logs. No top-up, production deployment or branch publication was performed.
+Authenticated discovery, streaming, JSON mode with thinking disabled, and a live read-only tool round trip passed on Infistar's [`deepseek-v4.1-flash`](https://infistar.ai/models/deepseek-v4-1-flash) route. A subsequent [end-to-end staging run](STAGING_REPORT.md) used a disposable Gitea 1.27.3 server and a synthetic private PR. The forge accepted the published review and commit status. Infistar reported 13,832 total tokens, including 10,752 cached input tokens, for the accepted run. The staging PR was local to the disposable forge; it has no public URL.
+
+Production sign-off remains blocked on actual charge reconciliation and target deployment validation. Before rollout, use a dedicated quota-limited key, reconcile Console → Usage Logs against recorded provider usage, and verify quotas and alerting on the target host. No top-up, production deployment or remote branch publication was performed.

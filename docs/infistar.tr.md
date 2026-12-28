@@ -84,6 +84,8 @@ Komut, çağrı süresini, ilk token süresini, token sayılarını ve önbellek
 | `429` | Hesap, anahtar ve rota sınırlarını veya sağlayıcı kapasitesini kontrol edin. Yeniden denemeden önce bekleyin. |
 | Kullanım bilgisi ya da ilk token süresi yok | Rota, kullanım verisini göndermemiş olabilir. İlk token süresi yalnızca akışta içerik geldiğinde ölçülür. |
 
+Düşük bir `llm.max_output_tokens` sınırında CodeSpider yanıtın tamamlanmadığını bildirirse modelin akıl yürütme ve araç argümanları için ayrılan bütçeyi tüketip tüketmediğini kontrol edin. Önceki çalışmayı ve kullanımını incelemeden yeniden denemeyin. Sentetik DeepSeek staging PR’ında 128 token bir tur için yetmedi; 384 token sınırıyla yapılan tek tekrar tamamlandı. Bu değer diğer PR’lar için varsayılan öneri değildir.
+
 Sağlayıcıya özel ayrıntılar için [Infistar'ın HTTP hata kılavuzuna](https://doc.infistar.ai/en/troubleshooting/http-status-troubleshooting) bakın. Destek isterken HTTP durum kodunu paylaşın; anahtarı, istemi veya ham yanıt gövdesini paylaşmayın.
 
-[Doğrulama raporu](../artifacts/infistar-integration/TEST_REPORT.md), kimlik doğrulamalı keşfi, `gpt-4.1-nano` ile akışsız isteği ve `deepseek-v4.1-flash` ile canlı akışı, JSON modunu ve salt okunur araç turunu belgeliyor. Henüz staging forge incelemesi yapılmadı ve fatura tutarı karşılaştırılmadı.
+[Doğrulama raporu](../artifacts/infistar-integration/TEST_REPORT.md), kimlik doğrulamalı keşfi, `gpt-4.1-nano` ile akışsız isteği ve `deepseek-v4.1-flash` ile canlı akışı, JSON modunu ve salt okunur araç turunu belgeliyor. [Gitea staging testi](../artifacts/infistar-integration/STAGING_REPORT.md), imzalı webhook teslimini ve DeepSeek incelemesinin Gitea’da yayımlandığını da doğruladı. Üretime geçmeden önce gerçek fatura tutarını karşılaştırın ve hedef ortamı doğrulayın.

@@ -84,6 +84,8 @@ The probe reports duration, time to first token, token counts and cached prompt 
 | `429` | Review account, key and route limits or upstream capacity. Wait before another authorized probe. |
 | No usage or time to first token | The route may not include usage. First-token timing measures streamed content when received. |
 
+If CodeSpider reports an incomplete completion with a low `llm.max_output_tokens` setting, check whether reasoning and tool arguments exhausted the output budget. Increase the cap deliberately and rerun only after checking the previous run and its usage. On the synthetic DeepSeek staging PR, 128 tokens was too low for one turn; a single retest with 384 completed. This is not a recommended default for other PRs.
+
 See [Infistar's HTTP troubleshooting guide](https://doc.infistar.ai/en/troubleshooting/http-status-troubleshooting) for provider-specific help. Share the HTTP status when asking for help, not the key, prompt or raw response body.
 
-The [verification report](../artifacts/infistar-integration/TEST_REPORT.md) records authenticated discovery, a non-streaming probe on `gpt-4.1-nano`, and live streaming, JSON mode and a read-only tool round trip on `deepseek-v4.1-flash`. A staging forge review and invoice reconciliation remain separate checks.
+The [verification report](../artifacts/infistar-integration/TEST_REPORT.md) records authenticated discovery, a non-streaming probe on `gpt-4.1-nano`, and live streaming, JSON mode and a read-only tool round trip on `deepseek-v4.1-flash`. A [Gitea staging run](../artifacts/infistar-integration/STAGING_REPORT.md) also verified signed webhooks and real review publication with DeepSeek. Reconcile actual charges and verify the target deployment before production rollout.
