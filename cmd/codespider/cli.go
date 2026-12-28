@@ -244,7 +244,10 @@ func runBenchCLI(args []string) int {
 	}
 
 	if *jsonOut {
-		_ = json.NewEncoder(os.Stdout).Encode(summaries)
+		if err := json.NewEncoder(os.Stdout).Encode(summaries); err != nil {
+			fmt.Fprintf(os.Stderr, "bench: write JSON result: %v\n", err)
+			return 1
+		}
 		return 0
 	}
 	for _, sum := range summaries {
