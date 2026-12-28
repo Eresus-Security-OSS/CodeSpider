@@ -13,7 +13,7 @@ func TestInfistarConfiguration(t *testing.T) {
 	const key = "native-fixture-key"
 	t.Setenv(llm.InfistarKeyEnv, key)
 	path := writeInfistarConfig(t, "  stream: true\n  max_output_tokens: 256\n  model: fixture-chat\n  fast_model: fixture-fast\n")
-	cfg, err := LoadFromFile(path)
+	cfg, err := LoadStrictFromFile(path)
 	if err != nil {
 		t.Fatal(err)
 	}

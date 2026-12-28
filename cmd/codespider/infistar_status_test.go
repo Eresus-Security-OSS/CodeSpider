@@ -25,7 +25,7 @@ func TestInfistarStatusIsProtectedAndContainsNoCredentials(t *testing.T) {
 	}
 	mc := metrics.NewCollector()
 	pool := worker.NewPool(worker.Config{Workers: 1, Metrics: mc})
-	handler := buildHTTPHandler(cfg, pool, nil, mc, nil, nil, nil, nil, nil, nil, client)
+	handler := buildHTTPHandler(cfg, pool, nil, mc, nil, nil, nil, nil, nil, nil, &daemonLifecycle{}, client)
 	for _, authorised := range []bool{false, true} {
 		res := httptest.NewRecorder()
 		req := httptest.NewRequest(http.MethodGet, "/status", nil)
