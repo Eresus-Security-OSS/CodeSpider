@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Eresus-Security-OSS/CodeSpider/internal/security"
 	"github.com/Eresus-Security-OSS/CodeSpider/internal/workspace"
 )
 
@@ -86,7 +87,9 @@ func NewTSAnalyzer() *TSAnalyzer {
 	if bin != "" {
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 		defer cancel()
-		if err := exec.CommandContext(ctx, bin, "-e", `require.resolve("typescript")`).Run(); err == nil {
+		cmd := exec.CommandContext(ctx, bin, "-e", `require.resolve("typescript")`)
+		cmd.Env = security.SubprocessEnv()
+		if err := cmd.Run(); err == nil {
 			hasTSC = true
 		}
 	}
@@ -145,6 +148,7 @@ func (a *TSAnalyzer) analyzeWithTSC(ctx context.Context, rel string, raw []byte)
 	runCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(runCtx, a.nodeBin, "-e", tsASTHelper, filepath.Base(rel))
+	cmd.Env = security.SubprocessEnv()
 	cmd.Stdin = bytes.NewReader(raw)
 	var stdout bytes.Buffer
 	cmd.Stdout = &stdout

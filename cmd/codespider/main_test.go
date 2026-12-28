@@ -101,7 +101,7 @@ func TestHTTPEndpoints(t *testing.T) {
 	og, _ := orggraph.Open("")
 	lifecycle := &daemonLifecycle{}
 	lifecycle.setReady(true)
-	handler := buildHTTPHandler(cfg, pool, st, mc, broker, mem, auditLog, og, nil, nil, lifecycle)
+	handler := buildHTTPHandler(cfg, pool, st, mc, broker, mem, auditLog, og, nil, nil, lifecycle, nil)
 
 	// /healthz
 	rec := httptest.NewRecorder()
@@ -183,7 +183,7 @@ func TestBuildHTTPHandlerRoutesGitHubWebhook(t *testing.T) {
 	}
 	lifecycle := &daemonLifecycle{}
 	lifecycle.setReady(true)
-	handler := buildHTTPHandler(cfg, pool, st, mc, events.NewBroker(10), mem, audit.NewLogger(t.TempDir()), nil, nil, nil, lifecycle)
+	handler := buildHTTPHandler(cfg, pool, st, mc, events.NewBroker(10), mem, audit.NewLogger(t.TempDir()), nil, nil, nil, lifecycle, nil)
 	payload := []byte(`{"action":"opened","number":4,"repository":{"id":1,"full_name":"acme/api","clone_url":"https://github.com/acme/api.git"},"sender":{"login":"alice","type":"User"},"pull_request":{"number":4,"title":"Change","user":{"login":"alice","type":"User"},"base":{"ref":"main","repo":{"id":1,"full_name":"acme/api","clone_url":"https://github.com/acme/api.git"}},"head":{"ref":"topic","sha":"deadbeef","repo":{"id":1,"full_name":"acme/api","clone_url":"https://github.com/acme/api.git"}}}}`)
 	mac := hmac.New(sha256.New, []byte(cfg.GitHubWebhookSecret))
 	deliver := func(body []byte) *httptest.ResponseRecorder {
@@ -312,7 +312,7 @@ func TestSessionCookieAdminAuthAndMemoryAPI(t *testing.T) {
 	pool := worker.NewPool(worker.Config{Workers: 1, Store: st, Metrics: mc, Memory: mem})
 	lifecycle := &daemonLifecycle{}
 	lifecycle.setReady(true)
-	handler := buildHTTPHandler(cfg, pool, st, mc, events.NewBroker(10), mem, audit.NewLogger(t.TempDir()), nil, nil, nil, lifecycle)
+	handler := buildHTTPHandler(cfg, pool, st, mc, events.NewBroker(10), mem, audit.NewLogger(t.TempDir()), nil, nil, nil, lifecycle, nil)
 
 	// /status requires admin token (query string ?token= must NOT work)
 	rec := httptest.NewRecorder()

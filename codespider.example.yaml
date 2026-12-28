@@ -49,13 +49,25 @@ gitea:
 #  app_private_key_path: "/run/secrets/codespider-github-app.pem"
 
 llm:
+  provider: "openai-compatible"
   base_url: "https://api.openai.com/v1"
   api_key: "replace-with-llm-api-key"
   model: "gpt-5"
   # fast_model: "gpt-5-mini"
   timeout_seconds: 120
   max_retries: 2
-  # reasoning_effort: "none"  # none|minimal|low|medium|high; sent on every request, leave unset unless your endpoint supports it
+  # reasoning_effort: "none"  # none|minimal|low|medium|high; omit unless supported by the selected model/endpoint
+
+# For Infistar, replace the llm block above. Run `codespider providers infistar models`
+# and choose a model that supports Chat Completions and tools in Infistar Model Square.
+# Inject INFISTAR_API_KEY through your service's secret manager, never in YAML.
+#llm:
+#  provider: "infistar"
+#  model: "${INFISTAR_MODEL}"
+#  base_url: "https://infistar.ai/v1" # optional; use https://infistar.cc/v1 for mainland China
+#  infistar_api_key_file: "/run/secrets/infistar_api_key" # optional alternative to INFISTAR_API_KEY
+#  stream: false # enable only for a model that streams Chat Completions and tool calls
+#  max_output_tokens: 0 # optional max_tokens; 0 uses the model's default
 
 agent:
   max_steps: 12

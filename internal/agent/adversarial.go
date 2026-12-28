@@ -83,7 +83,7 @@ For each staged finding:
 		if err != nil {
 			break
 		}
-		tokensUsed += resp.Usage.TotalTokens
+		tokensUsed = accountTokens(tokensUsed, resp)
 		messages = append(messages, resp.Message)
 		if len(resp.Message.ToolCalls) == 0 {
 			break

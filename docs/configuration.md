@@ -56,13 +56,17 @@ are also used for HTTPS git operations.
 | `github.webhook_secret` | — | Required for GitHub | Secret configured on the GitHub webhook; invalid signatures are rejected |
 | `github.bot_username` | `codespider` | No | Bot login used for mentions and self-loop prevention (GitHub App bots usually end in `[bot]`) |
 | `github.repos` | `[]` | No | GitHub-specific reconciliation allowlist; `forge.repos` takes precedence when set |
-| `llm.base_url` | `https://api.openai.com/v1` | No | OpenAI-compatible base URL (vLLM, LiteLLM, OpenAI, OpenRouter, etc.) |
-| `llm.api_key` | `""` | Recommended | Bearer token for the LLM endpoint |
-| `llm.model` | `gpt-5` | No | Primary model identifier passed to `/chat/completions` |
+| `llm.provider` | `openai-compatible` | No | `openai-compatible` or [Infistar](infistar.md) (`infistar`) |
+| `llm.base_url` | `https://api.openai.com/v1` or `https://infistar.ai/v1` | No | Custom base URL for `openai-compatible`; Infistar allows only the official international and mainland China HTTPS bases |
+| `llm.api_key` | `""` | Recommended for generic endpoints | Bearer token for `openai-compatible`. For Infistar, inject `INFISTAR_API_KEY` or use `llm.infistar_api_key_file` |
+| `llm.infistar_api_key_file` | `""` | No | Infistar only. Path to a private regular secret file (0400 or 0600 recommended); overrides `INFISTAR_API_KEY` |
+| `llm.model` | `gpt-5` for generic endpoints; no Infistar default | Required for Infistar reviews | Exact primary model ID, with Chat Completions and tool support |
+| `llm.stream` | `false` | No | Infistar only. Enable for the primary model after confirming it streams chat and tool calls |
+| `llm.max_output_tokens` | `0` | No | Infistar only. Sends `max_tokens` for the primary model; `0` omits it |
 | `llm.fast_model` | `""` | No | Optional fast/low-cost model for small PRs (<=50 lines), `/summary`, and `/ci` |
-| `llm.timeout_seconds` | `120` | No | Per-request HTTP timeout for LLM calls |
-| `llm.max_retries` | `2` | No | Max retries with exponential backoff on transient LLM errors (`429`, `5xx`) |
-| `llm.reasoning_effort` | `""` (omitted) | No | Sent as `reasoning_effort` on every chat request: `none`, `minimal`, `low`, `medium`, or `high`. Reasoning-capable models (for example Qwen via Ollama) can spend most of a review in hidden thinking tokens, so `none` or `low` helps on slow hardware. Providers that reject the field will return an error, so leave it empty unless your endpoint supports it. |
+| `llm.timeout_seconds` | `120` | No | Generic per-attempt HTTP timeout. For Infistar, bounds the entire call including any `429` wait (1 to 900 seconds) |
+| `llm.max_retries` | `2` | No | Transient LLM retries. Infistar retries only a rejected HTTP `429` on the current turn, not ambiguous failures or partial streams |
+| `llm.reasoning_effort` | `""` (omitted) | No | `none`, `minimal`, `low`, `medium`, or `high`. Leave empty unless the endpoint and model support the value. Infistar applies it only to the primary model |
 | `agent.max_steps` | `12` | No | Max tool-calling turns per PR run |
 | `agent.job_timeout_seconds` | `300` | No | Wall-clock budget for one PR review job, 30 to 7200. Raise it for slow self-hosted models; it is separate from `llm.timeout_seconds`, which only bounds a single LLM request. |
 | `agent.max_tokens_per_run` | `32000` | No | Token budget cap per PR run |

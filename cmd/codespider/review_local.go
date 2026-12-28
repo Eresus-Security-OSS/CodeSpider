@@ -21,6 +21,7 @@ import (
 
 	"github.com/Eresus-Security-OSS/CodeSpider/internal/analysis"
 	"github.com/Eresus-Security-OSS/CodeSpider/internal/evidence"
+	"github.com/Eresus-Security-OSS/CodeSpider/internal/security"
 )
 
 const (
@@ -255,8 +256,9 @@ func runReviewLocalGit(ctx context.Context, root string, maxOutput int64, stdin 
 }
 
 func reviewLocalGitEnv() []string {
-	env := make([]string, 0, len(os.Environ())+8)
-	for _, value := range os.Environ() {
+	inherited := security.SubprocessEnv()
+	env := make([]string, 0, len(inherited)+11)
+	for _, value := range inherited {
 		key, _, ok := strings.Cut(value, "=")
 		if ok && strings.HasPrefix(strings.ToUpper(key), "GIT_") {
 			continue

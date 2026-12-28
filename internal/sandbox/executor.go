@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Eresus-Security-OSS/CodeSpider/internal/security"
 	"github.com/Eresus-Security-OSS/CodeSpider/internal/workspace"
 )
 
@@ -158,6 +159,7 @@ func (e *Executor) RunGoTest(ctx context.Context, worktreeDir, pkgDir, testName,
 	defer cancel()
 
 	cmd := exec.CommandContext(runCtx, e.cfg.Runtime, args...)
+	cmd.Env = security.SubprocessEnv()
 	var out bytes.Buffer
 	cmd.Stdout = &limitedBuf{buf: &out, max: 16 * 1024}
 	cmd.Stderr = &limitedBuf{buf: &out, max: 16 * 1024}
