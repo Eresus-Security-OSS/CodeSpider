@@ -14,6 +14,48 @@ import (
 	"github.com/Eresus-Security-OSS/CodeSpider/internal/config"
 )
 
+func TestDoctorStrictConfigMatchesDaemonPreflight(t *testing.T) {
+	const valid = "gitea:\n  base_url: https://git.example.com\n  token: fixture-forge\n"
+	for _, tc := range []struct {
+		name, content string
+		strict        bool
+		wantExit      int
+	}{
+		{"valid strict configuration", valid, true, 0},
+		{"legacy lenient configuration", valid + "daemon:\n  wokers: 2\n", false, 0},
+		{"unknown key hides raw values", valid + "daemon:\n  wokers: fixture-sensitive-value\n", true, 1},
+		{"duplicate key", valid + "daemon:\n  workers: 1\n  workers: 2\n", true, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "codespider.yaml")
+			if err := os.WriteFile(path, []byte(tc.content), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			args := []string{"-f", path, "-config-only", "-json"}
+			if tc.strict {
+				args = append(args, "-strict-config")
+			}
+			var out, stderr bytes.Buffer
+			if got := runDoctorCLI(args, &out, &stderr); got != tc.wantExit {
+				t.Fatalf("exit status = %d, want %d", got, tc.wantExit)
+			}
+			if tc.wantExit == 0 {
+				return
+			}
+			var report doctorReport
+			if err := json.Unmarshal(out.Bytes(), &report); err != nil || report.Status != "failed" ||
+				len(report.Checks) != 1 || report.Checks[0].Name != "config" {
+				t.Fatalf("expected one failed config check: %s (%v)", out.String(), err)
+			}
+			for _, private := range []string{"fixture-forge", "fixture-sensitive-value", path} {
+				if strings.Contains(out.String()+stderr.String(), private) {
+					t.Fatal("doctor exposed private configuration details")
+				}
+			}
+		})
+	}
+}
+
 func TestDoctorChecksEndpointsWithoutPosting(t *testing.T) {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/v1/repos/team/invoices", func(w http.ResponseWriter, r *http.Request) {

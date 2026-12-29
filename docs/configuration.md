@@ -231,6 +231,10 @@ Pull requests from a fork are untrusted, so nothing is read from the fork's head
 
 ## Doctor diagnostics
 
+Use `codespider doctor -strict-config -config-only` to run the same strict
+YAML validation as `codespider -strict-config`, without making network calls.
+Without `-strict-config`, both commands retain the default parser behavior.
+
 `codespider doctor` checks the configured forge repository and model endpoint
 without posting or running inference. Use `-json` for one stable JSON object
 with overall status and named check results. `-model-only` avoids repository
