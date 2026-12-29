@@ -23,6 +23,7 @@ func runDoctorCLI(args []string, out, stderr io.Writer) int {
 	fs := flag.NewFlagSet("doctor", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	configPath := fs.String("f", "", "Path to codespider.yaml")
+	strictConfig := fs.Bool("strict-config", false, "Reject unknown and malformed configuration entries, as at daemon startup")
 	repo := fs.String("repo", "", "Repository to check (owner/repo); defaults to the sole configured repository")
 	configOnly := fs.Bool("config-only", false, "Validate local configuration without network requests")
 	modelOnly := fs.Bool("model-only", false, "Check only the configured model endpoint")
@@ -42,7 +43,11 @@ func runDoctorCLI(args []string, out, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "doctor: choose one diagnostic mode; -forge-only may be combined with -repo")
 		return 2
 	}
-	cfg, err := config.LoadFromFile(config.ResolvePath(*configPath))
+	loadConfig := config.LoadFromFile
+	if *strictConfig {
+		loadConfig = config.LoadStrictFromFile
+	}
+	cfg, err := loadConfig(config.ResolvePath(*configPath))
 	if err != nil {
 		if *jsonMode {
 			return writeDoctorJSONFailure(out, stderr, 1, "config", "could not read or validate YAML configuration")
