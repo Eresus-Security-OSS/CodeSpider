@@ -230,11 +230,11 @@ func runBenchCLI(args []string) int {
 	}
 
 	var paths []string
-	switch strings.ToLower(strings.TrimSpace(*split)) {
+	switch name := strings.ToLower(strings.TrimSpace(*split)); name {
 	case "":
 		paths = []string{*dataset}
 	case "dev", "validation", "holdout":
-		paths = []string{"testdata/benchmarks/" + strings.ToLower(*split) + ".jsonl"}
+		paths = []string{"testdata/benchmarks/" + name + ".jsonl"}
 	case "all":
 		paths = []string{
 			"testdata/benchmarks/dev.jsonl",
