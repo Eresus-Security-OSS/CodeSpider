@@ -21,7 +21,7 @@ import (
 	"github.com/Eresus-Security-OSS/CodeSpider/internal/security"
 )
 
-// See artifacts/infistar-integration/API_CONTRACT.md for the verified endpoints and wire contract.
+// See https://doc.infistar.ai/en/api-reference/chat-completions for the wire contract.
 const (
 	InfistarID          = "infistar"
 	InfistarName        = "Infistar"
