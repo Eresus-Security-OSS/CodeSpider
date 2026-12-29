@@ -132,6 +132,13 @@ func (s *Server) CreatePR(t *testing.T, owner, repo, branch, title, body, author
 	return pr
 }
 
+// ExposePullHead publishes the ref GitHub uses to expose a pull request's head.
+func (s *Server) ExposePullHead(t *testing.T, owner, repo string, pr gitea.PullRequest) {
+	t.Helper()
+	bareDir := filepath.Join(s.reposDir, owner, repo+".git")
+	runGit(t, bareDir, "update-ref", fmt.Sprintf("refs/pull/%d/head", pr.Number), pr.Head.SHA)
+}
+
 // AdvancePRHead pushes a new commit to an existing PR to simulate a race condition.
 func (s *Server) AdvancePRHead(t *testing.T, owner, repo string, prNumber int64, files map[string]string) string {
 	t.Helper()
